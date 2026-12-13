@@ -1,10 +1,11 @@
-use objc2_core_foundation::CGRect;
+use objc2_core_foundation::{CGPoint, CGRect};
 use tracing::trace;
 
 use super::super::{Changes, Presentation, Reactor};
 use crate::actor::app::WindowId;
-use crate::actor::drag::DragKind;
+use crate::actor::drag::{DragKind, DragSource, MouseButton, ResizeTile, SharedEdge};
 use crate::layout_engine::LayoutEngine;
+use crate::layout_engine::systems::{LayoutSystem, WindowQuery};
 use crate::model::WindowStore;
 use crate::sys::geometry::{Round, SameAs};
 use crate::sys::screen::SpaceId;
@@ -34,6 +35,104 @@ pub fn build_drag_scene(
 }
 
 impl Reactor {
+    fn resize_tiles(&self) -> Vec<ResizeTile> {
+        let settings = self.config.settings.drag_drop;
+        if !settings.enabled
+            || !settings.shared_edge_resize
+            || self.refreshes_blocked()
+            || self.is_mission_control_active()
+        {
+            return Vec::new();
+        }
+        let engine = &self.layout_manager.layout_engine;
+        let mut tiles = Vec::new();
+        for space in self.iter_active_spaces() {
+            if !engine.supports_resize_preview(space) {
+                continue;
+            }
+            let Some((workspace, layout)) = engine.workspaces().active_layout_for_space(space)
+            else {
+                continue;
+            };
+            let system = &engine.workspaces()[workspace].layout_system;
+            if system.has_any_fullscreen_node(layout) {
+                continue;
+            }
+            for window in system.windows(layout, WindowQuery::Visible) {
+                let Some(state) = self.windows.window(window) else {
+                    continue;
+                };
+                if state.info.is_resizable
+                    && !state.info.is_minimized
+                    && self.windows.can_place_window(window)
+                    && !engine.is_window_floating(window)
+                    && !self.windows.record(window).is_some_and(|r| r.pending_transfer().is_some())
+                    && let Some(id) = state.info.sys_id
+                {
+                    tiles.push(ResizeTile {
+                        id,
+                        space,
+                        frame: state.frame_monotonic,
+                    });
+                }
+            }
+        }
+        tiles
+    }
+
+    pub(in crate::actor::reactor) fn sync_resize_tiles(&mut self) {
+        let Some(tx) = &self.channels.input_tx else { return };
+        if self.is_in_drag() {
+            return;
+        }
+        let tiles = self.resize_tiles();
+        if self.drag_manager.resize_tiles != tiles {
+            self.drag_manager.resize_tiles = tiles.clone();
+            tx.send(crate::actor::input::Request::ResizeTiles(tiles));
+        }
+    }
+
+    pub(in crate::actor::reactor) fn begin_shared_edge_resize(
+        &mut self,
+        edge: SharedEdge,
+        point: CGPoint,
+    ) {
+        // Check the snapshot again in case a workspace switch or a close raced the press.
+        if SharedEdge::hit(&self.resize_tiles(), point) != Some(edge) {
+            return;
+        }
+        let Some(window) = self.windows.tracked_window_id(edge.first.id) else {
+            return;
+        };
+        let Some(other) = self.windows.tracked_window_id(edge.second.id) else {
+            return;
+        };
+        if !self.can_start_drag(window) || !self.can_start_drag(other) {
+            return;
+        }
+        let (Some(a), Some(b)) = (self.windows.window(window), self.windows.window(other)) else {
+            return;
+        };
+        let action = edge.resize(&a.info, &b.info);
+        let frame = edge.first.frame;
+        let space = Some(edge.first.space);
+        self.take_drag_authority(window, frame);
+        self.drag_manager.actor.begin_modifier(
+            DragSource {
+                window,
+                origin_frame: frame,
+                last_frame: frame,
+                origin_space: space,
+                current_space: space,
+                tiled: true,
+            },
+            MouseButton::Left,
+            point,
+            action,
+        );
+        self.drag_manager.sync_preview();
+    }
+
     // AX resize notifications can trail the visible frame by several refreshes.
     // Read the grabbed window on the reactor, never in the input tap. Respect
     // app-enforced size limits instead of guessing the edge from the cursor.

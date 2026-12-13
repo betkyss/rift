@@ -60,6 +60,7 @@ pub enum Request {
     ConfigUpdated(Arc<Config>),
     /// Complete gesture routes for visible spaces with Rift management enabled.
     LayoutModesChanged(Vec<(SpaceId, crate::common::config::LayoutMode)>),
+    ResizeTiles(Vec<crate::actor::drag::ResizeTile>),
     SetLowPowerMode(bool),
     SetMissionControlActive(bool, Vec<CGRect>),
     ReleaseMissionControl,
@@ -150,6 +151,7 @@ struct State {
     layout_mode_by_space: HashMap<SpaceId, crate::common::config::LayoutMode>,
     mouse_features_enabled: bool,
     mouse_settings: DragDropSettings,
+    resize_tiles: Vec<crate::actor::drag::ResizeTile>,
     captured_button: Option<crate::actor::drag::MouseButton>,
     gesture_settings: super::gesture::Settings,
 }
@@ -172,6 +174,7 @@ impl Default for State {
             layout_mode_by_space: HashMap::default(),
             mouse_features_enabled: false,
             mouse_settings: DragDropSettings::default(),
+            resize_tiles: Vec::new(),
             captured_button: None,
             gesture_settings: super::gesture::Settings::new(&Config::default()),
         }
@@ -680,6 +683,7 @@ impl Input {
                 }
                 should_rebuild_mask = true;
             }
+            Request::ResizeTiles(tiles) => state.resize_tiles = tiles,
             Request::LayoutModesChanged(modes) => {
                 state.layout_mode_by_space.clear();
                 for (space, mode) in modes {
@@ -989,6 +993,23 @@ impl Input {
                 if event_type == CGEventType::LeftMouseDown
                     && !event::is_rift_synthetic_event(event)
                 {
+                    let point = CGEvent::location(Some(event));
+                    let flags = CGEvent::flags(Some(event));
+                    if state.event_processing_enabled
+                        && state.mouse_features_enabled
+                        && state.mouse_settings.shared_edge_resize
+                        && state.captured_button.is_none()
+                        && !flags.intersects(CGEventFlags::MaskCommand | CGEventFlags::MaskControl
+                            | CGEventFlags::MaskAlternate | CGEventFlags::MaskShift | CGEventFlags::MaskSecondaryFn)
+                        && let Some(edge) = crate::actor::drag::SharedEdge::hit(&state.resize_tiles,point)
+                        // A floating window, sheet, or another app may cover a seam.
+                        && let Some(id) = window_server::get_window_at_point(point)
+                        && (id == edge.first.id || id == edge.second.id)
+                    {
+                        state.captured_button = Some(button);
+                        self.events_tx.send(Event::SharedEdgeMouseDown { edge, point });
+                        return false;
+                    }
                     self.events_tx.send(Event::FocusInput);
                 }
                 true
@@ -1012,6 +1033,20 @@ impl Input {
                     crate::actor::drag::MouseButton::Right
                 };
                 let captured = self.state.borrow().captured_button == Some(button);
+                // A fast release can carry the last few points of a captured drag.
+                // Publish before MouseUp so the commit sees that final coordinate.
+                if captured
+                    && button == crate::actor::drag::MouseButton::Left
+                    && self.state.borrow().mouse_settings.shared_edge_resize
+                {
+                    let motion = crate::actor::drag::DragMotion {
+                        point: CGEvent::location(Some(event)),
+                    };
+                    if self.drag_motion_publisher.publish(motion) {
+                        self.events_tx
+                            .send(Event::DragMotionPending(self.drag_motion_publisher.clone()));
+                    }
+                }
                 // Native AX moves/resizes acquire drag state even with drag/drop disabled.
                 // Always deliver releases so that state cannot keep layout writes blocked.
                 self.events_tx.send(Event::MouseUp(button));
@@ -2773,6 +2808,60 @@ mod tests {
             assert!(!input.on_event(event_type, &event, None));
             assert_eq!(input.drag_motion_publisher.take_latest().unwrap().point, target);
         }
+    }
+
+    #[test]
+    fn shared_edge_only_captures_visible_unmodified_primary_drags() {
+        use crate::actor::drag::ResizeTile;
+        use crate::sys::window_server::{WindowServerId, set_window_at_point_override};
+        let (input, _, mut events) = input();
+        let down = CGEventType::LeftMouseDown;
+        let event = CGEvent::new_mouse_event(
+            None,
+            down,
+            CGPoint::new(500., 300.),
+            objc2_core_graphics::CGMouseButton::Left,
+        )
+        .unwrap();
+        CGEvent::set_flags(Some(&event), CGEventFlags::empty());
+        let tile = |id, x| ResizeTile {
+            id: WindowServerId::new(id),
+            space: SpaceId::new(1),
+            frame: CGRect::new(
+                CGPoint::new(x, 0.),
+                objc2_core_foundation::CGSize::new(500., 700.),
+            ),
+        };
+        {
+            let mut state = input.state.borrow_mut();
+            state.event_processing_enabled = true;
+            state.mouse_features_enabled = true;
+            state.resize_tiles = vec![tile(1, 0.), tile(2, 500.)];
+        }
+        set_window_at_point_override(Some(WindowServerId::new(1)));
+        assert!(input.on_event(down, &event, None));
+        input.state.borrow_mut().mouse_settings.shared_edge_resize = true;
+        set_window_at_point_override(Some(WindowServerId::new(3)));
+        assert!(input.on_event(down, &event, None));
+        set_window_at_point_override(Some(WindowServerId::new(2)));
+        CGEvent::set_flags(Some(&event), CGEventFlags::MaskCommand);
+        assert!(input.on_event(down, &event, None));
+        CGEvent::set_flags(Some(&event), CGEventFlags::empty());
+        assert!(!input.on_event(down, &event, None));
+        set_window_at_point_override(None);
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|(_, e)| matches!(e, Event::SharedEdgeMouseDown { .. }))
+        );
+        assert!(!input.on_event(CGEventType::LeftMouseDragged, &event, None));
+        let released = CGPoint::new(560., 300.);
+        CGEvent::set_location(Some(&event), released);
+        assert!(!input.on_event(CGEventType::LeftMouseUp, &event, None));
+        assert_eq!(
+            input.drag_motion_publisher.take_latest().unwrap().point,
+            released
+        );
+        assert!(input.state.borrow().captured_button.is_none());
     }
 
     #[test]

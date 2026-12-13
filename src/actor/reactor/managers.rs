@@ -25,6 +25,7 @@ use crate::sys::screen::SpaceId;
 pub struct DragManager {
     pub actor: crate::actor::drag::DragActor,
     pub native_motion_active: Arc<AtomicBool>,
+    pub(super) resize_tiles: Vec<crate::actor::drag::ResizeTile>,
     pub(super) preview: Option<crate::ui::drag_preview::DragPreview>,
     pub(super) preview_enabled: bool,
     pub(super) haptics_enabled: bool,

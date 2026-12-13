@@ -45,6 +45,7 @@ thread_local! {
     static TEST_WINDOW_ORDER_QUERY_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static TEST_WINDOW_SPACES_OVERRIDE: RefCell<HashMap<u32, Vec<u64>>> = RefCell::new(HashMap::default());
     static TEST_WINDOW_ORDERED_IN_OVERRIDE: RefCell<HashMap<u32, bool>> = RefCell::new(HashMap::default());
+    static TEST_WINDOW_AT_POINT: std::cell::Cell<Option<WindowServerId>> = const { std::cell::Cell::new(None) };
     static TEST_WINDOW_FRAME_OVERRIDE: std::cell::Cell<Option<(WindowServerId, CGRect)>> = const { std::cell::Cell::new(None) };
     static TEST_CURSOR_LOCATION_OVERRIDE: std::cell::Cell<Option<CGPoint>> = const { std::cell::Cell::new(None) };
 }
@@ -804,7 +805,12 @@ fn is_ignored_own_window(wid: u32, cid: i32) -> bool {
 }
 
 #[cfg(test)]
-pub fn get_window_at_point(_point: CGPoint) -> Option<WindowServerId> { None }
+pub fn get_window_at_point(_point: CGPoint) -> Option<WindowServerId> { TEST_WINDOW_AT_POINT.get() }
+
+#[cfg(test)]
+pub(crate) fn set_window_at_point_override(id: Option<WindowServerId>) {
+    TEST_WINDOW_AT_POINT.set(id);
+}
 
 #[cfg(not(test))]
 pub fn get_window_at_point(mut point: CGPoint) -> Option<WindowServerId> {

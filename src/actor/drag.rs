@@ -32,6 +32,93 @@ pub struct DragMotion {
     pub point: CGPoint,
 }
 
+/// Only visible, resizable, tiled windows are published to the input thread.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResizeTile {
+    pub id: crate::sys::window_server::WindowServerId,
+    pub space: SpaceId,
+    pub frame: CGRect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SharedEdge {
+    pub first: ResizeTile,
+    pub second: ResizeTile,
+    pub along_x: bool,
+}
+
+impl SharedEdge {
+    // Limit capture to the middle of a common seam. Leave outer borders,
+    // corners, title-bar buttons and ordinary application clicks to macOS.
+    pub fn hit(tiles: &[ResizeTile], point: CGPoint) -> Option<Self> {
+        const RADIUS: f64 = 4.;
+        const CORNER: f64 = 12.;
+        for along_x in [true, false] {
+            let axes = |p: CGPoint| if along_x { (p.x, p.y) } else { (p.y, p.x) };
+            let (pos, cross) = axes(point);
+            let span = |tile: &ResizeTile| {
+                let f = tile.frame;
+                let (start, near) = axes(f.origin);
+                let (end, far) = axes(CGPoint::new(
+                    f.origin.x + f.size.width,
+                    f.origin.y + f.size.height,
+                ));
+                (start, end, near + CORNER <= cross && cross <= far - CORNER)
+            };
+            for first in tiles {
+                let (_, end, inside) = span(first);
+                if !inside || (pos - end).abs() > RADIUS {
+                    continue;
+                }
+                if let Some(second) = tiles.iter().find(|other| {
+                    let (start, _, inside) = span(other);
+                    inside
+                        && other.id != first.id
+                        && other.space == first.space
+                        && (start - end).abs() <= 1.
+                }) {
+                    return Some(Self {
+                        first: *first,
+                        second: *second,
+                        along_x,
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// Convert both applications' limits to a single interval for the first
+    /// pane. Keep the perpendicular dimension fixed, including during reversals.
+    pub fn resize(
+        self,
+        a: &crate::sys::app::WindowInfo,
+        b: &crate::sys::app::WindowInfo,
+    ) -> ModifierDrag {
+        let extent = |s: CGSize| if self.along_x { s.width } else { s.height };
+        let min = |w: &crate::sys::app::WindowInfo| extent(w.min_size.unwrap_or_default()).max(1.);
+        let max = |w: &crate::sys::app::WindowInfo| {
+            w.max_size.map(extent).filter(|n| *n > 0.).unwrap_or(f64::INFINITY)
+        };
+        let size = self.first.frame.size;
+        let total = extent(size) + extent(self.second.frame.size);
+        let lower = min(a).max(total - max(b)).min(extent(size));
+        let upper = max(a).min(total - min(b)).max(extent(size));
+        let constrained = |v| {
+            if self.along_x {
+                CGSize::new(v, size.height)
+            } else {
+                CGSize::new(size.width, v)
+            }
+        };
+        ModifierDrag::Resize {
+            min: constrained(lower),
+            max: constrained(upper),
+            screen_midpoint: None,
+        }
+    }
+}
+
 pub enum ModifierDrag {
     Move(DragScene),
     Resize {

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Use as an exec binding. Keep Rift's runtime state and user configuration in sync.
+set -eu
+cli="${RIFT_CLI:-$HOME/.local/bin/rift-cli}"
+current=$("$cli" execute config get | /usr/bin/jq -r '.settings.drag_drop.shared_edge_resize')
+case "$current" in
+    true) next=false ;;
+    false) next=true ;;
+    *) echo "This build does not expose shared_edge_resize" >&2; exit 1 ;;
+esac
+"$cli" execute config set settings.drag_drop.shared_edge_resize "$next"
+"$cli" execute config save

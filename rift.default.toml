@@ -286,6 +286,9 @@ haptics_enabled = true
 
 # Modifier mouse actions and tiled-window drop behavior
 [settings.drag_drop]
+# Drag a shared tile edge with the left mouse button to resize both sides directly.
+# When false, macOS resizes the grabbed window and Rift follows its visible edge.
+shared_edge_resize = false
 # Disable to leave all mouse gestures entirely to macOS and applications.
 enabled = true
 # Modifier used with action1/action2: cmd | alt | shift | ctrl | fn, or a combination such as

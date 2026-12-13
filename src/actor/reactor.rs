@@ -323,6 +323,11 @@ pub enum Event {
     #[serde(skip)]
     DragMotion(crate::actor::drag::DragMotion),
     #[serde(skip)]
+    SharedEdgeMouseDown {
+        edge: crate::actor::drag::SharedEdge,
+        point: CGPoint,
+    },
+    #[serde(skip)]
     ModifierMouseDown {
         button: crate::actor::drag::MouseButton,
         point: CGPoint,
@@ -505,6 +510,7 @@ impl Reactor {
             drag_manager: managers::DragManager {
                 actor: crate::actor::drag::DragActor::new(config.settings.drag_drop),
                 native_motion_active: std::sync::Arc::default(),
+                resize_tiles: Vec::new(),
                 preview: None,
                 preview_enabled: config.settings.drag_drop.enabled
                     && config.settings.drag_drop.preview,
@@ -1270,6 +1276,7 @@ impl Reactor {
                 | Event::MouseMoved(..)
                 | Event::MouseMovedToEmptyDisplay(..)
                 | Event::DragMotion(..)
+                | Event::SharedEdgeMouseDown { .. }
                 | Event::ModifierMouseDown { .. }
                 | Event::Gesture(..)
                 | Event::Command(Command::Layout(..))
@@ -1392,6 +1399,7 @@ impl Reactor {
             let _ = tx.send(());
         }
         self.drag_manager.sync_motion_gate();
+        self.sync_resize_tiles();
     }
 
     fn dispatch(&mut self, mut event: Event, changes: &mut Changes) -> anyhow::Result<()> {
@@ -2073,6 +2081,9 @@ impl Reactor {
             Event::DragCancel => {
                 self.cancel_drag(changes);
                 return Ok(());
+            }
+            Event::SharedEdgeMouseDown { edge, point } => {
+                self.begin_shared_edge_resize(edge, point);
             }
             Event::ModifierMouseDown { button, point, action } => {
                 if action == MouseAction::None || !self.drag_manager.actor.drop_enabled() {

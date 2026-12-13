@@ -15557,3 +15557,95 @@ fn master_stack_master_area_survives_its_window_going_away() {
         );
     }
 }
+
+#[test]
+fn shared_edge_resize_config_is_opt_in() {
+    let parse =
+        |text| serde_json::from_str::<crate::common::config::DragDropSettings>(text).unwrap();
+    let default = parse("{}");
+    let direct = parse(r#"{"shared_edge_resize":true}"#);
+    assert_ne!(default, direct);
+    assert_eq!(default, parse(r#"{"shared_edge_resize":false}"#));
+}
+
+#[test]
+fn shared_edge_moves_both_tiles_on_one_axis_and_respects_both_limits() {
+    use crate::actor::drag::{DragMotion, MouseButton, SharedEdge};
+
+    for rows in [false, true] {
+        let (mut apps, mut reactor) = test_context();
+        let screen = CGRect::new(CGPoint::new(-1000., 31.), CGSize::new(1000., 800.));
+        let space = SpaceId::new(1);
+        let source = WindowId::new(1, 1);
+        let neighbor = WindowId::new(2, 1);
+        let mut a = make_windows(1);
+        a[0].min_size = Some(CGSize::new(260., 160.));
+        a[0].frame.origin.x = -900.;
+        let mut b = make_windows(1);
+        b[0].min_size = Some(CGSize::new(310., 210.));
+        b[0].frame.origin.x = -500.;
+        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, a);
+        apps.make_app_and_settle(&mut reactor, 2, b);
+        reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, source));
+        reactor.handle_test_layout_command(LayoutCommand::MoveNode(if rows {
+            Direction::Up
+        } else {
+            Direction::Left
+        }));
+        apps.simulate_until_quiet(&mut reactor);
+
+        let (tx, _rx) = actor::channel();
+        reactor.channels.input_tx = Some(tx);
+        reactor.sync_resize_tiles();
+        assert!(reactor.drag_manager.resize_tiles.is_empty());
+        reactor.config.settings.drag_drop.shared_edge_resize = true;
+        reactor.sync_resize_tiles();
+        let tiles = &reactor.drag_manager.resize_tiles;
+        assert_eq!(tiles.len(), 2);
+        let point = if rows {
+            CGPoint::new(-650., 433.)
+        } else {
+            CGPoint::new(-498., 350.)
+        };
+        let edge = SharedEdge::hit(tiles, point).unwrap();
+        assert_eq!(edge.along_x, !rows);
+        assert!(SharedEdge::hit(tiles, CGPoint::new(-999., 180.)).is_none());
+        assert!(SharedEdge::hit(tiles, CGPoint::new(-800., 145.)).is_none());
+        assert!(SharedEdge::hit(tiles, CGPoint::new(-500., 33.)).is_none());
+        reactor.handle_event(Event::SharedEdgeMouseDown { edge, point });
+        assert_eq!(reactor.drag_manager.actor.kind(), Some(DragKind::ModifierResize));
+        let f = apps.windows[&source].frame;
+        let g = apps.windows[&neighbor].frame;
+        for delta in [75.0_f64, 400., -350., 0., -50.] {
+            let mut first = f;
+            let mut second = g;
+            let target = if rows {
+                let limited = delta.clamp(-240., 190.);
+                first.size.height += limited;
+                second.origin.y += limited;
+                second.size.height -= limited;
+                CGPoint::new(point.x + 40., point.y + delta)
+            } else {
+                let limited = delta.clamp(-240., 190.);
+                first.size.width += limited;
+                second.origin.x += limited;
+                second.size.width -= limited;
+                CGPoint::new(point.x + delta, point.y + 50.)
+            };
+            reactor.handle_event(Event::DragMotion(DragMotion { point: target }));
+            apps.simulate_events();
+            assert_eq!(apps.windows[&source].frame, first);
+            assert_eq!(apps.windows[&neighbor].frame, second);
+        }
+        let last = apps.windows[&source].frame;
+        reactor.handle_event(Event::MouseUp(MouseButton::Left));
+        apps.simulate_until_quiet(&mut reactor);
+        assert_eq!(apps.windows[&source].frame, last);
+        assert!(test_layout(&mut reactor, space, screen).contains(&(source, last)));
+        reactor.handle_event(Event::SharedEdgeMouseDown { edge, point });
+        assert!(!reactor.is_in_drag(), "stale seam");
+        reactor.config.settings.drag_drop.shared_edge_resize = false;
+        reactor.sync_resize_tiles();
+        assert!(reactor.drag_manager.resize_tiles.is_empty());
+    }
+}

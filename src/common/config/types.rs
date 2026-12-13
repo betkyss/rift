@@ -899,6 +899,10 @@ pub enum MouseDropAction {
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy, ConfigSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DragDropSettings {
+    /// Drag a shared tile edge with the primary button to resize both sides directly.
+    #[serde(default)]
+    #[setting(label = "Resize shared edges directly", order = 8)]
+    pub shared_edge_resize: bool,
     /// Enable trackpad feedback after a successful window drop.
     #[serde(default = "yes")]
     #[setting(label = "Haptic feedback", order = 7)]
@@ -942,6 +946,7 @@ impl Default for DragDropSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            shared_edge_resize: false,
             haptics_enabled: true,
             modifier: MouseModifier::Fn,
             action1: MouseAction::Move,
