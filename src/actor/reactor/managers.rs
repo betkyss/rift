@@ -50,8 +50,12 @@ impl DragManager {
     }
 
     pub fn sync_motion_gate(&self) {
-        let active = self.actor.drop_enabled()
-            && self.actor.kind() == Some(crate::actor::drag::DragKind::NativeMove);
+        use crate::actor::drag::DragKind;
+        let active = match self.actor.kind() {
+            Some(DragKind::NativeMove) => self.actor.drop_enabled(),
+            Some(DragKind::NativeResize) => self.actor.source().is_some_and(|s| s.tiled),
+            _ => false,
+        };
         if self.native_motion_active.load(Ordering::Relaxed) != active {
             self.native_motion_active.store(active, Ordering::Release);
         }

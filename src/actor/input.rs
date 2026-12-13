@@ -231,14 +231,11 @@ impl Input {
             keyed_disable || (self.activate_on_hotkey_release.get() && hotkeys_enabled),
         );
         mask |= 1u64 << CGEventType::LeftMouseDown.0;
-        // AX can acquire a drag before optional input processing is enabled.
-        if state.mouse_features_enabled {
-            mask |= 1u64 << CGEventType::LeftMouseDragged.0;
-        }
+        // Native edge resizing also works with drag-and-drop disabled. The
+        // reactor gates motion delivery once it has identified a native drag.
+        mask |= 1u64 << CGEventType::LeftMouseDragged.0;
         if self.mission_control_active.get() {
-            mask |= (1u64 << CGEventType::LeftMouseDown.0)
-                | (1u64 << CGEventType::LeftMouseUp.0)
-                | (1u64 << CGEventType::LeftMouseDragged.0)
+            mask |= (1u64 << CGEventType::LeftMouseUp.0)
                 | (1u64 << CGEventType::RightMouseDown.0)
                 | (1u64 << CGEventType::RightMouseDragged.0)
                 | (1u64 << CGEventType::RightMouseUp.0)
@@ -254,8 +251,7 @@ impl Input {
             }
         }
         if state.event_processing_enabled && self.horizontal_mouse_warp.get().is_some() {
-            mask |= (1u64 << CGEventType::LeftMouseDragged.0)
-                | (1u64 << CGEventType::RightMouseDragged.0);
+            mask |= 1u64 << CGEventType::RightMouseDragged.0;
         }
         if state.gesture_settings.enabled() || self.mission_control_active.get() {
             mask |= gesture::EVENT_MASK;
@@ -2152,11 +2148,17 @@ mod tests {
         );
         input.state.borrow_mut().mouse_features_enabled = false;
         input.state.borrow_mut().event_processing_enabled = true;
-        assert_eq!(input.desired_event_mask(), stable_release_mask | keyboard_mask);
+        assert_eq!(
+            input.desired_event_mask(),
+            stable_release_mask | keyboard_mask | native_drag_mask
+        );
         input.state.borrow_mut().focus_follows_mouse_config_enabled = true;
         assert_eq!(
             input.desired_event_mask(),
-            stable_release_mask | keyboard_mask | (1u64 << CGEventType::MouseMoved.0)
+            stable_release_mask
+                | keyboard_mask
+                | native_drag_mask
+                | (1u64 << CGEventType::MouseMoved.0)
         );
         input.state.borrow_mut().mouse_settings.action2 = MouseAction::Move;
         input.state.borrow_mut().mouse_features_enabled = true;

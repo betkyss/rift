@@ -2756,6 +2756,76 @@ fn live_resize_tracks_the_shared_edge_before_mouse_up_on_both_axes() {
 }
 
 #[test]
+fn live_resize_tracks_native_motion_between_sparse_ax_notifications() {
+    use std::sync::atomic::Ordering;
+
+    use crate::actor::drag::{DragMotion, MouseButton};
+
+    for leading in [false, true] {
+        let (mut apps, mut reactor) = test_context();
+        let screen = CGRect::new(CGPoint::new(0., 31.), CGSize::new(1000., 800.));
+        let space = SpaceId::new(1);
+        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
+        apps.make_app_and_settle(&mut reactor, 2, make_windows(1));
+        let mut windows = [WindowId::new(1, 1), WindowId::new(2, 1)];
+        windows.sort_by_key(|w| apps.windows[w].frame.origin.x as i32);
+        let source = windows[leading as usize];
+        let server = reactor.test_window_server_id(source);
+        let frames = |edge: f64| {
+            [
+                CGRect::new(screen.origin, CGSize::new(edge, 800.)),
+                CGRect::new(CGPoint::new(edge, 31.), CGSize::new(1000. - edge, 800.)),
+            ]
+        };
+        let first = frames(510.)[leading as usize];
+        let notify = || {
+            Event::WindowFrameChanged(source, first, None, Requested(false), Some(MouseState::Down))
+        };
+        apps.windows.get_mut(&source).unwrap().frame = first;
+        reactor.handle_event(notify());
+        assert!(reactor.drag_manager.native_motion_active.load(Ordering::Acquire));
+
+        // The cursor can overshoot an application's minimum size. Follow the
+        // actual frame, even when a delayed AX sample arrives out of order.
+        for edge in [520., 580., 540., 500., 432.] {
+            let frame = frames(edge)[leading as usize];
+            apps.windows.get_mut(&source).unwrap().frame = frame;
+            window_server::set_window_frame_override(Some((server, frame)));
+            reactor.handle_event(Event::DragMotion(DragMotion {
+                point: CGPoint::new(edge + 20., 200.),
+            }));
+            apps.simulate_events();
+            assert_eq!(windows.map(|w| apps.windows[&w].frame), frames(edge));
+            reactor.handle_event(notify());
+            apps.simulate_events();
+            assert_eq!(windows.map(|w| apps.windows[&w].frame), frames(edge));
+        }
+
+        // A missing or invalid server sample must leave AX as a fallback.
+        window_server::set_window_frame_override(Some((server, CGRect::ZERO)));
+        reactor.handle_event(Event::DragMotion(DragMotion { point: CGPoint::ZERO }));
+        apps.simulate_events();
+        assert_eq!(windows.map(|w| apps.windows[&w].frame), frames(432.));
+        window_server::set_window_frame_override(None);
+        apps.windows.get_mut(&source).unwrap().frame = first;
+        reactor.handle_event(notify());
+        apps.simulate_events();
+        assert_eq!(windows.map(|w| apps.windows[&w].frame), frames(510.));
+
+        // macOS may apply the final frame after the last motion.
+        let last = frames(420.)[leading as usize];
+        apps.windows.get_mut(&source).unwrap().frame = last;
+        window_server::set_window_frame_override(Some((server, last)));
+        reactor.handle_event(Event::MouseUp(MouseButton::Left));
+        window_server::set_window_frame_override(None);
+        apps.simulate_until_quiet(&mut reactor);
+        assert!(!reactor.drag_manager.native_motion_active.load(Ordering::Acquire));
+        assert_eq!(windows.map(|w| apps.windows[&w].frame), frames(420.));
+        assert!(test_layout(&mut reactor, space, screen).contains(&(source, last)));
+    }
+}
+
+#[test]
 fn live_resize_coalesces_bursts_ignores_neighbor_echoes_and_can_cancel() {
     let (mut apps, mut reactor) = test_context();
     let space = SpaceId::new(1);

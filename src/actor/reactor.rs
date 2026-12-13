@@ -1880,6 +1880,12 @@ impl Reactor {
                 {
                     return Ok(());
                 }
+                // Don't rewind a live split to a delayed AX notification.
+                let new_frame = if requested.0 {
+                    new_frame
+                } else {
+                    self.native_resize_frame(wid).unwrap_or(new_frame)
+                };
                 let mut effective_mouse_state = mouse_state;
                 // A correction along a covered edge can settle the same parking write.
                 let parked_correction =
@@ -2013,6 +2019,10 @@ impl Reactor {
                 return Ok(());
             }
             Event::DragMotion(motion) => {
+                if self.drag_manager.actor.kind() == Some(DragKind::NativeResize) {
+                    self.sample_native_resize(true);
+                    return Ok(());
+                }
                 // The display under the pointer is where a move drops, for native drags too:
                 // macOS puts a dragged window on the pointer's display while most of its frame
                 // can still be on the old one. Entering a display swaps in its scene.

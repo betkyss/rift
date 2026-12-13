@@ -1,6 +1,8 @@
+use objc2_core_foundation::CGRect;
 use tracing::trace;
 
 use super::super::{Changes, Presentation, Reactor};
+use crate::actor::app::WindowId;
 use crate::actor::drag::DragKind;
 use crate::layout_engine::LayoutEngine;
 use crate::model::WindowStore;
@@ -32,6 +34,56 @@ pub fn build_drag_scene(
 }
 
 impl Reactor {
+    // AX resize notifications can trail the visible frame by several refreshes.
+    // Read the grabbed window on the reactor, never in the input tap. Respect
+    // app-enforced size limits instead of guessing the edge from the cursor.
+    pub(in crate::actor::reactor) fn native_resize_frame(
+        &self,
+        window: WindowId,
+    ) -> Option<CGRect> {
+        let source = self.drag_manager.actor.source()?;
+        let space = source.origin_space?;
+        if source.window != window
+            || self.drag_manager.actor.kind() != Some(DragKind::NativeResize)
+            || !source.tiled
+            || !self.is_space_active(space)
+            || self.refreshes_blocked()
+            || self.is_mission_control_active()
+            || !self.windows.can_place_window(window)
+            || !self.layout_manager.layout_engine.supports_resize_preview(space)
+        {
+            return None;
+        }
+        let id = self.windows.window(window)?.info.sys_id?;
+        let frame = crate::sys::window_server::get_window_frame(id)?;
+        (frame.origin.x.is_finite()
+            && frame.origin.y.is_finite()
+            && frame.size.width.is_finite()
+            && frame.size.height.is_finite()
+            && frame.size.width > 0.
+            && frame.size.height > 0.)
+            .then_some(frame)
+    }
+
+    pub(in crate::actor::reactor) fn sample_native_resize(&mut self, preview: bool) {
+        let Some(source) = self.drag_manager.actor.source() else {
+            return;
+        };
+        let Some(frame) = self.native_resize_frame(source.window) else {
+            return;
+        };
+        if source.last_frame.same_as(frame) {
+            return;
+        }
+        self.drag_manager.actor.update_native(source.window, frame);
+        if let Some(state) = self.windows.window_mut(source.window) {
+            state.frame_monotonic = frame;
+        }
+        if preview && let Some(space) = source.origin_space {
+            self.preview_drag_resize(space);
+        }
+    }
+
     pub(in crate::actor::reactor) fn preview_drag_resize(&mut self, space: SpaceId) {
         let Some(source) = self.drag_manager.actor.source() else {
             return;
@@ -106,6 +158,10 @@ impl Reactor {
         button: crate::actor::drag::MouseButton,
     ) {
         let kind = self.drag_manager.actor.kind();
+        if kind == Some(DragKind::NativeResize) && self.drag_manager.actor.owns_button(button) {
+            // The final native frame can land after the last pointer event.
+            self.sample_native_resize(false);
+        }
         let Some(commit) = self.drag_manager.actor.finish(button) else {
             return;
         };
