@@ -434,6 +434,44 @@ impl LayoutEngine {
         .then_some(crate::layout_engine::WindowDropAction::Swap)
     }
 
+    pub(crate) fn supports_resize_preview(&self, space: SpaceId) -> bool {
+        matches!(
+            self.active_layout_mode_at(space),
+            LayoutMode::Traditional | LayoutMode::Bsp | LayoutMode::MasterStack
+        )
+    }
+
+    /// Project from the original split. Skipped samples, reversals and size limits
+    /// must not accumulate rounding errors or mutate the saved layout on cancel.
+    pub(crate) fn resize_preview(
+        &self,
+        space: SpaceId,
+        window: WindowId,
+        old: CGRect,
+        new: CGRect,
+        screen: CGRect,
+        display_uuid: Option<&str>,
+        stack_line: &crate::common::config::StackLineSettings,
+    ) -> Option<Vec<(WindowId, CGRect)>> {
+        let (workspace, layout) = self.workspaces.active_layout_for_space(space)?;
+        let system = &self.workspaces[workspace].layout_system;
+        if !system.window_participates(window) || !system.contains_window(layout, window) {
+            return None;
+        }
+        let mut preview = system.preview_clone()?;
+        let gaps = self.layout_settings.gaps.effective_for_display(display_uuid);
+        preview.update(WindowChange::Resize {
+            layout,
+            window,
+            old,
+            new,
+            screen,
+            gaps: &gaps,
+        });
+        self.window_layout_constraints.prepare(&mut preview, layout, screen, &gaps);
+        Some(self.project_arrangement(&preview, layout, screen, &gaps, stack_line.reserve()))
+    }
+
     pub(crate) fn drop_preview_frame(
         &self,
         space: SpaceId,

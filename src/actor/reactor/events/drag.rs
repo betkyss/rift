@@ -32,6 +32,58 @@ pub fn build_drag_scene(
 }
 
 impl Reactor {
+    pub(in crate::actor::reactor) fn preview_drag_resize(&mut self, space: SpaceId) {
+        let Some(source) = self.drag_manager.actor.source() else {
+            return;
+        };
+        let Some(screen) = self.space_state.screen_by_space(space) else {
+            return;
+        };
+        if !self.is_space_active(space) || self.refreshes_blocked() {
+            return;
+        }
+        let Some(frames) = self.layout_manager.layout_engine.resize_preview(
+            space,
+            source.window,
+            source.origin_frame,
+            source.last_frame,
+            screen.frame,
+            screen.display_uuid_opt(),
+            &self.config.settings.ui.stack_line,
+        ) else {
+            return;
+        };
+        for (window, frame) in frames {
+            if window == source.window
+                || !self.windows.can_place_window(window)
+                || self.windows.record(window).is_some_and(|r| r.pending_transfer().is_some())
+            {
+                continue;
+            }
+            let Some(state) = self.windows.window(window) else {
+                continue;
+            };
+            let target = frame.round();
+            if state.frame_monotonic.same_as(target) {
+                continue;
+            }
+            let interactive = state
+                .info
+                .sys_id
+                .and_then(|id| self.window_tx_store.get(&id))
+                .is_some_and(|write| write.is_interactive_resize());
+            if !interactive {
+                self.cancel_window_presentations(vec![window]);
+            }
+            // One pending sample per window, with no animation clock or AX readback.
+            if self.write_window_frame(window, target, true, None)
+                && let Some(state) = self.windows.window_mut(window)
+            {
+                state.frame_monotonic = target;
+            }
+        }
+    }
+
     pub(in crate::actor::reactor) fn cancel_drag(&mut self, changes: &mut Changes) {
         let cancelled = self.drag_manager.actor.cancel();
         self.drag_manager.release_preview();
@@ -79,6 +131,9 @@ impl Reactor {
             {
                 // A drag that returned to its start still has an unacknowledged sample.
                 self.write_window_frame(window, source.origin_frame, false, None);
+                if source.tiled {
+                    changes.arrange(Some(owner), Presentation::Animated);
+                }
             }
             return;
         }
@@ -97,14 +152,15 @@ impl Reactor {
                     frame = frame.round();
                     // Finish with a reconciled write so app-adjusted sizes are read back.
                     self.write_window_frame(window, frame, false, None);
-                } else if self.is_space_active(owner) {
-                    self.reconcile_drag_resize(
-                        changes,
-                        window,
-                        source.origin_frame,
-                        source.last_frame,
-                    );
                 }
+            }
+            if !floating
+                && self.is_space_active(owner)
+                && (modifier_resize
+                    || self.layout_manager.layout_engine.supports_resize_preview(owner))
+                && !source.origin_frame.same_as(source.last_frame)
+            {
+                self.reconcile_drag_resize(changes, window, source.origin_frame, source.last_frame);
             }
             if floating {
                 self.layout_manager

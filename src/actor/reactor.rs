@@ -1870,6 +1870,16 @@ impl Reactor {
                 if self.is_mission_control_active() {
                     return Ok(());
                 }
+                // A neighbor can report an intermediate position between the two
+                // AX setters. Only the grabbed window drives a native resize.
+                if !requested.0
+                    && self.drag_manager.actor.kind().is_some_and(|kind| !kind.is_move())
+                    && !self.is_dragging_window(wid)
+                    && let Some(server) = self.windows.window(wid).and_then(|w| w.info.sys_id)
+                    && self.window_tx_store.get(&server).is_some_and(|w| w.is_interactive_resize())
+                {
+                    return Ok(());
+                }
                 let mut effective_mouse_state = mouse_state;
                 // A correction along a covered edge can settle the same parking write.
                 let parked_correction =
@@ -1942,7 +1952,12 @@ impl Reactor {
                     } else {
                         (old_space, new_space)
                     };
-                let active_resize_space = if dragging && !old_frame.size.same_as(new_frame.size) {
+                // A leading-edge resize may arrive as a size change followed by
+                // a position-only sample. Both refine the same shared edge.
+                let active_resize_space = if dragging
+                    && (!old_frame.size.same_as(new_frame.size)
+                        || self.drag_manager.actor.kind() == Some(DragKind::NativeResize))
+                {
                     assigned_space
                         .or_else(|| self.best_space_for_window(&new_frame, server_id))
                         .filter(|space| self.is_space_active(*space))
@@ -2025,8 +2040,17 @@ impl Reactor {
                 let Some((window, new_frame)) = self.drag_manager.actor.interactive_update() else {
                     return Ok(());
                 };
-                if source.is_some_and(|source| source.last_frame != new_frame) {
+                if let Some(source) = source
+                    && source.last_frame != new_frame
+                {
                     self.write_window_frame(window, new_frame, true, None);
+                    if self.drag_manager.actor.kind() == Some(DragKind::ModifierResize)
+                        && source.tiled
+                        && let Some(space) = source.origin_space
+                        && self.layout_manager.layout_engine.supports_resize_preview(space)
+                    {
+                        self.preview_drag_resize(space);
+                    }
                 }
                 if let Some(haptic) = outcome.haptic
                     && !cfg!(test)
@@ -2805,7 +2829,7 @@ impl Reactor {
         }
         let window_server_id = self.windows.window(window).and_then(|window| window.info.sys_id);
         let interactive_resize =
-            interactive && self.drag_manager.actor.kind() == Some(DragKind::ModifierResize);
+            interactive && self.drag_manager.actor.kind().is_some_and(|kind| !kind.is_move());
         let transaction = if let Some(window_server_id) = window_server_id {
             if interactive_resize {
                 self.window_tx_store.begin_interactive_resize(window_server_id, frame)

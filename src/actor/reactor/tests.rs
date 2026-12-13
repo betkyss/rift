@@ -2690,6 +2690,161 @@ fn native_frame_changes_only_resize_layout_during_user_drag() {
     }
 }
 
+#[test]
+fn live_resize_tracks_the_shared_edge_before_mouse_up_on_both_axes() {
+    use crate::actor::drag::MouseButton;
+
+    for rows in [false, true] {
+        let (mut apps, mut reactor) = test_context();
+        let screen = CGRect::new(CGPoint::new(0., 31.), CGSize::new(1000., 800.));
+        let space = SpaceId::new(1);
+        let source = WindowId::new(1, 1);
+        let neighbor = WindowId::new(2, 1);
+        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
+        apps.make_app_and_settle(&mut reactor, 2, make_windows(1));
+        reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, source));
+        reactor.handle_test_layout_command(LayoutCommand::MoveNode(if rows {
+            Direction::Up
+        } else {
+            Direction::Left
+        }));
+        apps.simulate_until_quiet(&mut reactor);
+        let original = apps.windows[&source].frame;
+        let other = apps.windows[&neighbor].frame;
+        let (sender, _receiver) = animation::AnimationSender::channel();
+        reactor.animation_tx = Some(sender);
+        reactor.config.settings.animate = true;
+        reactor.config.settings.animation_duration = 2.;
+
+        for delta in [1., 15., 80., 25., 0., -40.] {
+            let mut resized = original;
+            let mut expected = other;
+            if rows {
+                resized.size.height += delta;
+                expected.origin.y += delta;
+                expected.size.height -= delta;
+            } else {
+                resized.size.width += delta;
+                expected.origin.x += delta;
+                expected.size.width -= delta;
+            }
+            apps.windows.get_mut(&source).unwrap().frame = resized;
+            reactor.handle_event(Event::WindowFrameChanged(
+                source,
+                resized,
+                None,
+                Requested(false),
+                Some(MouseState::Down),
+            ));
+            // No animation clock or mouse-up is needed to move the other edge.
+            apps.simulate_events();
+            assert_eq!(
+                apps.windows[&neighbor].frame, expected,
+                "rows={rows}, delta={delta}"
+            );
+            assert_eq!(apps.windows[&source].frame, resized);
+            assert_eq!(reactor.drag_manager.actor.kind(), Some(DragKind::NativeResize));
+        }
+
+        let final_frame = apps.windows[&neighbor].frame;
+        reactor.handle_event(Event::MouseUp(MouseButton::Left));
+        apps.simulate_until_quiet(&mut reactor);
+        assert!(!reactor.is_in_drag());
+        assert_eq!(apps.windows[&neighbor].frame, final_frame);
+        assert!(test_layout(&mut reactor, space, screen).contains(&(neighbor, final_frame)));
+    }
+}
+
+#[test]
+fn live_resize_coalesces_bursts_ignores_neighbor_echoes_and_can_cancel() {
+    let (mut apps, mut reactor) = test_context();
+    let space = SpaceId::new(1);
+    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1000., 800.));
+    apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(2));
+    let mut windows = [WindowId::new(1, 1), WindowId::new(1, 2)];
+    windows.sort_by_key(|w| apps.windows[w].frame.origin.x as i32);
+    let [left, right] = windows;
+    let original = apps.windows[&left].frame;
+    let other = apps.windows[&right].frame;
+    let id = reactor.test_window_server_id(right);
+    // Simulate a busy application that has not drained its AX queue yet.
+    for step in 1..=240 {
+        let mut frame = original;
+        frame.size.width += step as f64 / 2.;
+        apps.windows.get_mut(&left).unwrap().frame = frame;
+        reactor.handle_event(Event::WindowFrameChanged(
+            left,
+            frame,
+            None,
+            Requested(false),
+            Some(MouseState::Down),
+        ));
+    }
+    let requests = apps.requests();
+    assert!(matches!(requests.as_slice(), [
+        Request::InteractiveFramesPending(_)
+    ]));
+    apps.simulate_events_for_requests(requests);
+    let latest = apps.windows[&right].frame;
+    assert_eq!(latest.origin.x, other.origin.x + 120.);
+    assert_eq!(latest.size.width, other.size.width - 120.);
+    let tx = reactor.window_tx_store.get(&id).unwrap();
+    // WindowServer can report the new size with the previous origin.
+    reactor.handle_event(Event::WindowFrameChanged(
+        right,
+        CGRect::new(other.origin, latest.size),
+        Some(tx.txid),
+        Requested(false),
+        Some(MouseState::Down),
+    ));
+    assert_eq!(reactor.windows.window(right).unwrap().frame_monotonic, latest);
+    assert_eq!(reactor.window_tx_store.get(&id).unwrap().target(), Some(latest));
+
+    reactor.handle_event(Event::DragCancel);
+    apps.simulate_until_quiet(&mut reactor);
+    assert_eq!(apps.windows[&left].frame, original);
+    assert_eq!(apps.windows[&right].frame, other);
+    assert!(!reactor.window_tx_store.get(&id).unwrap().is_interactive_resize());
+}
+
+#[test]
+fn live_resize_handles_a_leading_edge_reported_as_separate_size_and_position() {
+    let (mut apps, mut reactor) = test_context();
+    let space = SpaceId::new(1);
+    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1200., 800.));
+    apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(3));
+    let mut windows = [
+        WindowId::new(1, 1),
+        WindowId::new(1, 2),
+        WindowId::new(1, 3),
+    ];
+    windows.sort_by_key(|w| apps.windows[w].frame.origin.x as i32);
+    let [first, middle, last] = windows;
+    let untouched = apps.windows[&first].frame;
+    let mut expected = apps.windows[&middle].frame;
+    let mut frame = apps.windows[&last].frame;
+    frame.size.width -= 65.;
+    expected.size.width += 65.;
+    for dx in [0., 65.] {
+        frame.origin.x += dx;
+        apps.windows.get_mut(&last).unwrap().frame = frame;
+        reactor.handle_event(Event::WindowFrameChanged(
+            last,
+            frame,
+            None,
+            Requested(false),
+            Some(MouseState::Down),
+        ));
+        apps.simulate_events();
+    }
+    assert_eq!(apps.windows[&first].frame, untouched);
+    assert_eq!(apps.windows[&middle].frame, expected);
+    assert_eq!(apps.windows[&last].frame, frame);
+    reactor.handle_event(Event::MouseUp(crate::actor::drag::MouseButton::Left));
+    apps.simulate_until_quiet(&mut reactor);
+    assert_eq!(apps.windows[&middle].frame, expected);
+}
+
 fn begin_test_modifier_resize(
     reactor: &mut Reactor,
     window: WindowId,
@@ -2721,7 +2876,7 @@ fn begin_test_modifier_resize(
 }
 
 #[test]
-fn modifier_resize_moves_the_grabbed_edges_and_commits_the_split_on_release() {
+fn live_resize_with_modifier_tracks_the_clamped_edge_and_commits_once() {
     use crate::actor::drag::{DragMotion, MouseButton};
 
     let (mut apps, mut reactor) = test_context();
@@ -2748,7 +2903,8 @@ fn modifier_resize_moves_the_grabbed_edges_and_commits_the_split_on_release() {
         point: CGPoint::new(anchor.x + 90., anchor.y + 40.),
     }));
     apps.simulate_events();
-    assert_eq!(apps.windows[&left].frame, original_left);
+    let live_left = apps.windows[&left].frame;
+    assert_eq!(live_left.size.width, original_left.size.width + 60.);
     let live = apps.windows[&right].frame;
     assert_eq!(
         live,
@@ -2778,7 +2934,7 @@ fn modifier_resize_moves_the_grabbed_edges_and_commits_the_split_on_release() {
     presenter.tick_at(now + Duration::from_secs(3));
     apps.simulate_until_quiet(&mut reactor);
     assert!(!reactor.is_in_drag());
-    assert!(apps.windows[&left].frame.size.width > original_left.size.width);
+    assert_eq!(apps.windows[&left].frame, live_left);
     let tiled = apps.windows[&right].frame;
     assert!(tiled.size.width < original_right.size.width);
     assert_eq!(tiled.origin.y, original_right.origin.y);

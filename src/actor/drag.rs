@@ -295,7 +295,10 @@ impl DragActor {
             return false;
         }
         session.source.last_frame = frame;
-        session.kind = DragKind::native(session.source.origin_frame, frame);
+        // Passing back through the original size is still part of the same resize.
+        if session.kind == DragKind::NativeMove {
+            session.kind = DragKind::native(session.source.origin_frame, frame);
+        }
         true
     }
 

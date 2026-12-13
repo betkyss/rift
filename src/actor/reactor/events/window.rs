@@ -196,8 +196,14 @@ impl Reactor {
 
         if self.drag_manager.actor.update_native(wid, new_frame) {
             self.drag_manager.sync_preview();
-            if !old_frame.size.same_as(new_frame.size) && active_resize_space.is_some() {
-                self.reconcile_drag_resize(changes, wid, old_frame, new_frame);
+            if let Some(space) = active_resize_space {
+                if self.drag_manager.actor.source().is_some_and(|source| source.tiled)
+                    && self.layout_manager.layout_engine.supports_resize_preview(space)
+                {
+                    self.preview_drag_resize(space);
+                } else if !old_frame.size.same_as(new_frame.size) {
+                    self.reconcile_drag_resize(changes, wid, old_frame, new_frame);
+                }
             }
         } else {
             for space in [assigned_space.or(old_space), new_space].into_iter().flatten() {
