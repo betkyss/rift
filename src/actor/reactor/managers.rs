@@ -292,11 +292,6 @@ impl Reactor {
             if !self.is_space_active(space) {
                 continue;
             }
-            // When the set of tiles changes, open the split and fill freed space
-            // with the same easing as the windows' positions.
-            if change.windows_changed && presentation == Presentation::Animated {
-                presentation = Presentation::AnimatedResize;
-            }
             if self.workspace_switch_manager.active_workspace_switch == Some(space)
                 && (presentation.is_animated() || presentation == Presentation::Resize)
             {

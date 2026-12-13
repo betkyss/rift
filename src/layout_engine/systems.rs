@@ -753,10 +753,40 @@ impl LayoutSystemKind {
         groups: &mut Vec<crate::layout_engine::engine::GroupContainerInfo>,
         selection_path_only: bool,
     ) -> Option<Vec<(WindowId, CGRect)>> {
+        self.project_tiles(
+            layout,
+            screen,
+            stack_offset,
+            constraints,
+            gaps,
+            stack_line,
+            emit_frames,
+            Some(tiles::GroupOutput { groups, selection_path_only }),
+            None,
+        )
+    }
+
+    pub(in crate::layout_engine) fn project_tiles(
+        &self,
+        layout: LayoutId,
+        screen: CGRect,
+        stack_offset: f64,
+        constraints: &HashMap<WindowId, WindowLayoutConstraints>,
+        gaps: &GapSettings,
+        stack_line: crate::common::config::StackLineReserve,
+        emit_frames: bool,
+        groups: Option<tiles::GroupOutput<'_>>,
+        resize: Option<(WindowId, CGRect, CGRect)>,
+    ) -> Option<Vec<(WindowId, CGRect)>> {
         let shown;
         let (forest, root, regions) = match self {
             Self::Traditional(system) => (&system.tiles, system.tiles.root(layout), None),
             Self::MasterStack(system) => {
+                // A master promotion can change the tree. In that case resize the
+                // underlying layout before projecting its visible representation.
+                if resize.is_some() && !system.tiles.inactive.is_empty() {
+                    return None;
+                }
                 shown = system.shown(layout);
                 let (root, master, stack) = shown.region_roots(layout);
                 (&shown.tiles, root, Some((master, stack)))
@@ -773,7 +803,10 @@ impl LayoutSystemKind {
             gaps,
             stack_line,
             emit_frames,
-            Some(tiles::GroupOutput { groups, selection_path_only }),
+            groups,
+            resize.and_then(|(window, old, new)| {
+                Some((forest.window_node(layout, window)?, old, new))
+            }),
         ))
     }
 

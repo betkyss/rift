@@ -58,6 +58,9 @@ impl Reactor {
             if system.has_any_fullscreen_node(layout) {
                 continue;
             }
+            let display =
+                self.space_state.screen_by_space(space).and_then(|s| s.display_uuid_opt());
+            let gaps = self.config.settings.layout.gaps.effective_for_display(display).inner;
             for window in system.windows(layout, WindowQuery::Visible) {
                 let Some(state) = self.windows.window(window) else {
                     continue;
@@ -70,6 +73,7 @@ impl Reactor {
                     && let Some(id) = state.info.sys_id
                 {
                     tiles.push(ResizeTile {
+                        gaps: objc2_core_foundation::CGSize::new(gaps.horizontal, gaps.vertical),
                         id,
                         space,
                         frame: state.frame_monotonic,

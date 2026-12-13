@@ -34,10 +34,6 @@ impl Reactor {
             &multiple
         };
         let is_move_node = matches!(cmd, LayoutCommand::MoveNode(_));
-        let is_fullscreen = matches!(
-            cmd,
-            LayoutCommand::ToggleFullscreen | LayoutCommand::ToggleFullscreenWithinGaps
-        );
         let is_resize = matches!(
             cmd,
             LayoutCommand::ResizeWindowGrow(_)
@@ -166,8 +162,6 @@ impl Reactor {
         let target = response.workspace_space.or(response.layout_space).or(edit_space);
         let policy = if is_workspace_switch && response.changed {
             Presentation::WorkspaceSwitch
-        } else if is_fullscreen {
-            Presentation::AnimatedResize
         } else if is_resize
             && target.is_some_and(|space| {
                 self.layout_manager.layout_engine.active_layout_mode_at(space)

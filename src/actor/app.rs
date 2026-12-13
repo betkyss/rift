@@ -937,8 +937,8 @@ fn reconcile_frame(
     Ok(frame)
 }
 
-/// Writes a high-frequency frame, which is never read back. Every frame is
-/// written because `hint` may hold intended rather than observed geometry.
+/// Avoid redundant AX setters between samples. The hint tracks successful
+/// requests; release reconciles the final frame with the actual AX geometry.
 fn write_interactive_frame(
     elem: &impl FrameTarget,
     hint: &mut CGRect,
@@ -951,11 +951,16 @@ fn write_interactive_frame(
         set_size = false;
     }
     if set_size || (source != FrameSource::Drag && !hint.size.same_as(frame.size)) {
-        let both = FrameWrites { position: true, size: true };
-        let _ = write_frame(elem, *hint, frame, both);
-        *hint = frame;
-    } else {
-        let _ = elem.set_position(frame.origin);
+        let writes = FrameWrites::between(*hint, frame, FrameMode::Full);
+        if let Ok(failed) = write_frame(elem, *hint, frame, writes) {
+            if writes.position && !failed.position {
+                hint.origin = frame.origin;
+            }
+            if writes.size && !failed.size {
+                hint.size = frame.size;
+            }
+        }
+    } else if !hint.origin.same_as(frame.origin) && elem.set_position(frame.origin).is_ok() {
         hint.origin = frame.origin;
     }
 }
@@ -2738,6 +2743,50 @@ mod frame_tests {
 
     fn reconcile(window: &FakeWindow, target: CGRect) -> Result<CGRect, AxError> {
         reconcile_frame(window, window.frame.get(), target, FrameMode::Full, || {})
+    }
+
+    #[test]
+    fn interactive_samples_write_only_changed_components_without_readbacks() {
+        for (dx, dw, dh, expected) in [
+            (20., 0., 0., "position"),
+            (0., 20., 0., "size"),
+            (0., 20., -10., "size"),
+        ] {
+            let mut hint = rect(8., 39., 1268., 1393.);
+            let win = FakeWindow {
+                frame: Cell::new(hint),
+                ..Default::default()
+            };
+            for step in 1..=22 {
+                let t = step as f64;
+                let frame = rect(8. + dx * t, 39., 1268. + dw * t, 1393. + dh * t);
+                write_interactive_frame(&win, &mut hint, frame, true, FrameSource::Ordinary);
+                // A duplicate sample at the endpoint also needs no setter.
+                write_interactive_frame(&win, &mut hint, frame, true, FrameSource::Ordinary);
+                assert_eq!(win.frame.get(), frame);
+            }
+            assert_eq!(win.calls.take(), [expected; 22]);
+        }
+    }
+
+    #[test]
+    fn interactive_resize_omits_unchanged_setters_and_retries_failed_writes() {
+        let mut hint = rect(8., 39., 1268., 1393.);
+        let mut win = FakeWindow {
+            frame: Cell::new(hint),
+            ..Default::default()
+        };
+        let larger = rect(8., 39., 1400., 1393.);
+        write_interactive_frame(&win, &mut hint, larger, true, FrameSource::Ordinary);
+        assert_eq!(win.calls.take(), ["size"]);
+        let shifted = rect(24., 39., 1400., 1393.);
+        write_interactive_frame(&win, &mut hint, shifted, true, FrameSource::Drag);
+        assert_eq!(win.calls.take(), ["position"]);
+        win.unresponsive = true;
+        write_interactive_frame(&win, &mut hint, larger, true, FrameSource::Ordinary);
+        win.unresponsive = false;
+        write_interactive_frame(&win, &mut hint, larger, true, FrameSource::Ordinary);
+        assert_eq!(win.frame.get(), larger);
     }
 
     #[test]

@@ -458,8 +458,29 @@ impl LayoutEngine {
         if !system.window_participates(window) || !system.contains_window(layout, window) {
             return None;
         }
-        let mut preview = system.preview_clone()?;
         let gaps = self.layout_settings.gaps.effective_for_display(display_uuid);
+        let area = super::utils::compute_tiling_area(screen, &gaps);
+        // Tree layouts project the modified shares directly. Native fullscreen
+        // changes and BSP use the backend's own resize semantics.
+        if old != area
+            && new != area
+            && old != screen
+            && new != screen
+            && let Some(frames) = system.project_tiles(
+                layout,
+                screen,
+                self.layout_settings.stack.stack_offset,
+                &self.window_layout_constraints.windows,
+                &gaps,
+                stack_line.reserve(),
+                true,
+                None,
+                Some((window, old, new)),
+            )
+        {
+            return Some(frames);
+        }
+        let mut preview = system.preview_clone()?;
         preview.update(WindowChange::Resize {
             layout,
             window,

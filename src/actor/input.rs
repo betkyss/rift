@@ -999,12 +999,16 @@ impl Input {
                         && state.mouse_features_enabled
                         && state.mouse_settings.shared_edge_resize
                         && state.captured_button.is_none()
-                        && !flags.intersects(CGEventFlags::MaskCommand | CGEventFlags::MaskControl
-                            | CGEventFlags::MaskAlternate | CGEventFlags::MaskShift | CGEventFlags::MaskSecondaryFn)
-                        && let Some(edge) = crate::actor::drag::SharedEdge::hit(&state.resize_tiles,point)
-                        // A floating window, sheet, or another app may cover a seam.
-                        && let Some(id) = window_server::get_window_at_point(point)
-                        && (id == edge.first.id || id == edge.second.id)
+                        && !flags.intersects(
+                            CGEventFlags::MaskCommand
+                                | CGEventFlags::MaskControl
+                                | CGEventFlags::MaskAlternate
+                                | CGEventFlags::MaskShift
+                                | CGEventFlags::MaskSecondaryFn,
+                        )
+                        && let Some(edge) =
+                            crate::actor::drag::SharedEdge::hit(&state.resize_tiles, point)
+                        && edge.visible_at(point)
                     {
                         state.captured_button = Some(button);
                         self.events_tx.send(Event::SharedEdgeMouseDown { edge, point });
@@ -2825,6 +2829,7 @@ mod tests {
         .unwrap();
         CGEvent::set_flags(Some(&event), CGEventFlags::empty());
         let tile = |id, x| ResizeTile {
+            gaps: Default::default(),
             id: WindowServerId::new(id),
             space: SpaceId::new(1),
             frame: CGRect::new(

@@ -15649,3 +15649,92 @@ fn shared_edge_moves_both_tiles_on_one_axis_and_respects_both_limits() {
         assert!(reactor.drag_manager.resize_tiles.is_empty());
     }
 }
+
+#[test]
+fn resize_preserves_display_gaps_during_drag_and_on_release() {
+    use crate::actor::drag::{DragMotion, MouseButton, SharedEdge};
+    for rows in [false, true] {
+        for (direct, leading) in [(false, false), (false, true), (true, false)] {
+            let (mut apps, mut reactor) = test_context();
+            let layout = &mut reactor.config.settings.layout;
+            layout.gaps.inner.horizontal = 8.;
+            layout.gaps.inner.vertical = 8.;
+            layout.gaps.outer = OuterGaps {
+                left: 8.,
+                right: 8.,
+                top: 8.,
+                bottom: 8.,
+            };
+            reactor.layout_manager.layout_engine.set_layout_settings(layout);
+            let space = SpaceId::new(1);
+            let screen = CGRect::new(CGPoint::new(0., 31.), CGSize::new(2560., 1409.));
+            let (a, b) = (WindowId::new(1, 1), WindowId::new(2, 1));
+            apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
+            apps.make_app_and_settle(&mut reactor, 2, make_windows(1));
+            reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, a));
+            reactor.handle_test_layout_command(LayoutCommand::MoveNode(if rows {
+                Direction::Up
+            } else {
+                Direction::Left
+            }));
+            apps.simulate_until_quiet(&mut reactor);
+            let original = apps.windows[&a].frame;
+            let other = apps.windows[&b].frame;
+            let at = |delta: f64| {
+                if rows {
+                    CGPoint::new(500., original.max().y + delta)
+                } else {
+                    CGPoint::new(original.max().x + delta, 500.)
+                }
+            };
+            if direct {
+                let (tx, _rx) = actor::channel();
+                reactor.channels.input_tx = Some(tx);
+                reactor.config.settings.drag_drop.shared_edge_resize = true;
+                reactor.sync_resize_tiles();
+                let tiles = &reactor.drag_manager.resize_tiles;
+                let edge = SharedEdge::hit(tiles, at(-1.)).expect("first border");
+                assert_eq!(SharedEdge::hit(tiles, at(9.)), Some(edge));
+                assert_eq!(SharedEdge::hit(tiles, at(4.)), Some(edge));
+                assert!(SharedEdge::hit(tiles, at(15.)).is_none());
+                reactor.handle_event(Event::SharedEdgeMouseDown { edge, point: at(9.) });
+            }
+            for delta in [1., 100., -160., -400., 0., 400.] {
+                let mut first = original;
+                let mut second = other;
+                if rows {
+                    first.size.height += delta;
+                    second.origin.y += delta;
+                    second.size.height -= delta;
+                } else {
+                    first.size.width += delta;
+                    second.origin.x += delta;
+                    second.size.width -= delta;
+                }
+                if direct {
+                    reactor.handle_event(Event::DragMotion(DragMotion { point: at(9. + delta) }));
+                } else {
+                    let (dragged, frame) = if leading { (b, second) } else { (a, first) };
+                    apps.windows.get_mut(&dragged).unwrap().frame = frame;
+                    reactor.handle_event(Event::WindowFrameChanged(
+                        dragged,
+                        frame,
+                        None,
+                        Requested(false),
+                        Some(MouseState::Down),
+                    ));
+                }
+                apps.simulate_events();
+                assert_eq!(apps.windows[&a].frame, first);
+                assert_eq!(
+                    apps.windows[&b].frame, second,
+                    "direct={direct} rows={rows} delta={delta}"
+                );
+            }
+            let expected = [a, b].map(|w| apps.windows[&w].frame);
+            reactor.handle_event(Event::MouseUp(MouseButton::Left));
+            apps.simulate_until_quiet(&mut reactor);
+            assert_eq!([a, b].map(|w| apps.windows[&w].frame), expected);
+        }
+    }
+}

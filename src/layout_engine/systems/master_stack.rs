@@ -542,6 +542,7 @@ impl LayoutSystem for MasterStackLayoutSystem {
             stack_line,
             true,
             None,
+            None,
         )
     }
 

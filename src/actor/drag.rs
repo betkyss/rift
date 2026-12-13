@@ -38,6 +38,7 @@ pub struct ResizeTile {
     pub id: crate::sys::window_server::WindowServerId,
     pub space: SpaceId,
     pub frame: CGRect,
+    pub gaps: CGSize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -67,7 +68,13 @@ impl SharedEdge {
             };
             for first in tiles {
                 let (_, end, inside) = span(first);
-                if !inside || (pos - end).abs() > RADIUS {
+                let gap = if along_x {
+                    first.gaps.width
+                } else {
+                    first.gaps.height
+                };
+                if !inside || ((pos - end).abs() > RADIUS && (pos - end - gap).abs() > RADIUS + 1.)
+                {
                     continue;
                 }
                 if let Some(second) = tiles.iter().find(|other| {
@@ -75,7 +82,8 @@ impl SharedEdge {
                     inside
                         && other.id != first.id
                         && other.space == first.space
-                        && (start - end).abs() <= 1.
+                        && (start - end - gap).abs() <= 1.
+                        && ((pos - end).abs() <= RADIUS || (pos - start).abs() <= RADIUS)
                 }) {
                     return Some(Self {
                         first: *first,
@@ -86,6 +94,34 @@ impl SharedEdge {
             }
         }
         None
+    }
+
+    // A hit in the gap is safe only over the desktop, with both adjacent
+    // borders still visible. Never intercept a sheet or floating window.
+    pub fn visible_at(self, point: CGPoint) -> bool {
+        use crate::sys::window_server::{get_window_at_point, window_level};
+        let hit = get_window_at_point(point);
+        if hit == Some(self.first.id) || hit == Some(self.second.id) {
+            return true;
+        }
+        let mut a = point;
+        let mut b = point;
+        if self.along_x {
+            a.x = self.first.frame.max().x - 1.;
+            b.x = self.second.frame.origin.x + 1.;
+            if point.x < self.first.frame.max().x || point.x >= self.second.frame.origin.x {
+                return false;
+            }
+        } else {
+            a.y = self.first.frame.max().y - 1.;
+            b.y = self.second.frame.origin.y + 1.;
+            if point.y < self.first.frame.max().y || point.y >= self.second.frame.origin.y {
+                return false;
+            }
+        }
+        hit.is_none_or(|id| window_level(id.as_u32()).is_some_and(|level| level < 0))
+            && get_window_at_point(a) == Some(self.first.id)
+            && get_window_at_point(b) == Some(self.second.id)
     }
 
     /// Convert both applications' limits to a single interval for the first

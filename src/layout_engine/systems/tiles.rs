@@ -63,11 +63,16 @@ impl NodeMap {
             .then(|| f64::from(self[node].layout.size.max(0.0)) / f64::from(total))
     }
 
+    fn bounded_share(&self, node: NodeId, from: NodeId, share: f32) -> f32 {
+        const MIN_NODE_SIZE: f32 = 0.05;
+        share
+            .min(self[from].layout.size - MIN_NODE_SIZE)
+            .max(MIN_NODE_SIZE - self[node].layout.size)
+    }
+
     fn take_share(&mut self, node: NodeId, from: NodeId, share: f32) {
         assert_eq!(node.parent(self), from.parent(self));
-        const MIN_NODE_SIZE: f32 = 0.05;
-        let share = share.min(self[from].layout.size - MIN_NODE_SIZE);
-        let share = share.max(MIN_NODE_SIZE - self[node].layout.size);
+        let share = self.bounded_share(node, from, share);
         self[from].layout.size -= share;
         self[node].layout.size += share;
         self.normalize_weights(node.parent(self).unwrap());
@@ -108,12 +113,22 @@ impl NodeMap {
     }
 }
 
-pub(super) struct GroupOutput<'a> {
+pub(in crate::layout_engine) struct GroupOutput<'a> {
     pub groups: &'a mut Vec<crate::layout_engine::engine::GroupContainerInfo>,
     pub selection_path_only: bool,
 }
 
+/// A corner drag changes at most one pair per axis. Overlay these weights
+/// during preview so the live tree stays untouched until mouse-up.
+#[derive(Clone, Copy)]
+struct Share {
+    node: NodeId,
+    sibling: NodeId,
+    amount: f32,
+}
+
 struct Projection<'a> {
+    resize: [Option<Share>; 2],
     tiles: &'a GroupLayouts,
     groups: Option<GroupOutput<'a>>,
     emit_frames: bool,
@@ -261,7 +276,15 @@ impl Projection<'_> {
             .iter()
             .map(|&child| {
                 let (min, fixed, max, can_grow) = prepared[&child][horizontal as usize];
-                let weight = f64::from(map[child].layout.size);
+                let mut weight = map[child].layout.size;
+                if let Some(change) = self.resize[horizontal as usize] {
+                    if child == change.node {
+                        weight += change.amount;
+                    } else if child == change.sibling {
+                        weight -= change.amount;
+                    }
+                }
+                let weight = f64::from(weight);
                 total += weight;
                 invalid |= !weight.is_finite() || weight < 0.0;
                 AxisConstraints {
@@ -403,7 +426,9 @@ pub(super) fn resize_window(
         screen,
         gaps,
     ) {
-        set_frame_from_resize(tiles, node, old, new, screen);
+        for change in resize_shares(tiles, node, old, new, screen, gaps).into_iter().flatten() {
+            tiles.tree.map.take_share(change.node, change.sibling, change.amount);
+        }
     }
 }
 
@@ -497,13 +522,14 @@ fn resize_pair(
     })
 }
 
-pub(super) fn set_frame_from_resize(
-    tiles: &mut GroupLayouts,
+fn resize_shares(
+    tiles: &GroupLayouts,
     node: NodeId,
     old_frame: CGRect,
     new_frame: CGRect,
     screen: CGRect,
-) {
+    gaps: &crate::common::config::GapSettings,
+) -> [Option<Share>; 2] {
     const RESIZE_DELTA_EPSILON: f64 = 1.0;
     let choose_edge = |mut edges: [(Direction, f64); 2]| {
         for (_, delta) in &mut edges {
@@ -511,11 +537,15 @@ pub(super) fn set_frame_from_resize(
                 *delta = 0.0;
             }
         }
-        if !(edges[0].1.abs() >= edges[1].1.abs()) {
+        if edges[0].1.abs() < edges[1].1.abs() {
             edges.swap(0, 1);
         }
-        edges.into_iter().find(|&(direction, delta)| {
-            delta != 0.0 && resize_pair(tiles, node, direction).is_some()
+        edges.into_iter().find_map(|(direction, delta)| {
+            if delta == 0.0 || !delta.is_finite() {
+                return None;
+            }
+            let (node, sibling) = resize_pair(tiles, node, direction)?;
+            Some((node, sibling, direction, delta))
         })
     };
     let horizontal = choose_edge([
@@ -526,14 +556,65 @@ pub(super) fn set_frame_from_resize(
         (Direction::Up, old_frame.min().y - new_frame.min().y),
         (Direction::Down, new_frame.max().y - old_frame.max().y),
     ]);
-    for (edge, extent) in [
-        (horizontal, screen.size.width),
-        (vertical, screen.size.height),
-    ] {
-        if let Some((direction, delta)) = edge {
-            resize_internal(tiles, node, delta / extent, direction);
+    [vertical, horizontal].map(|edge| {
+        let (node, sibling, direction, delta) = edge?;
+        let map = tiles.map();
+        let horizontal = direction.orientation() == Orientation::Horizontal;
+        let parent = node.parent(map)?;
+        let mut area = compute_tiling_area(screen, gaps);
+        // Follow the same axis slots as layout, excluding outer margins,
+        // inner gaps and suspended children at each enclosing split.
+        // The common case of a single split needs no path allocation.
+        let path: Vec<_> = parent
+            .ancestors_with_parent(map)
+            .filter_map(|(child, parent)| Some((child, parent?)))
+            .collect();
+        for (child, container) in path.into_iter().rev().chain(std::iter::once((node, parent))) {
+            let kind = map.kind(container);
+            if kind.is_group() || kind.orientation() != direction.orientation() {
+                continue;
+            }
+            let mut total = 0.;
+            let mut count = 0;
+            let mut before = 0.;
+            let mut index = 0;
+            for id in container.children(map) {
+                if !tiles.inactive.is_empty() && tiles.find_best_focus_target(id).is_none() {
+                    continue;
+                }
+                if id == child {
+                    before = total;
+                    index = count;
+                }
+                total += f64::from(map[id].layout.size);
+                count += 1;
+            }
+            let (origin, usable, gap) = axis_span(area, horizontal, gaps, count);
+            if usable <= 0. || total <= 0. || !total.is_finite() {
+                return None;
+            }
+            let start = origin + usable * before / total + gap * index as f64;
+            let length = usable * f64::from(map[child].layout.size) / total;
+            if child == node {
+                // Align to the original rounded seam, including on odd screens.
+                let leading = matches!(direction, Direction::Left | Direction::Up);
+                let seam = if leading { start } else { start + length };
+                let correction = if leading {
+                    seam - seam.round()
+                } else {
+                    seam.round() - seam
+                };
+                let share = ((delta + correction) * total / usable) as f32;
+                return Some(Share {
+                    node,
+                    sibling,
+                    amount: map.bounded_share(node, sibling, share),
+                });
+            }
+            area = axis_slot(area, horizontal, start, length).round();
         }
-    }
+        None
+    })
 }
 
 pub(super) fn apply_explicit_window_drop(
@@ -653,6 +734,7 @@ pub(super) fn project(
     stack_line: crate::common::config::StackLineReserve,
     emit_frames: bool,
     groups: Option<GroupOutput<'_>>,
+    resize: Option<(NodeId, CGRect, CGRect)>,
 ) -> Vec<(WindowId, CGRect)> {
     let map = &tiles.tree.map;
     let collect = groups.is_some() && !map.is_effectively_fullscreen(node);
@@ -675,6 +757,9 @@ pub(super) fn project(
     }
     let mut sizes = Vec::new();
     Projection {
+        resize: resize.map_or([None; 2], |(node, old, new)| {
+            resize_shares(tiles, node, old, new, screen, gaps)
+        }),
         tiles,
         groups,
         emit_frames,

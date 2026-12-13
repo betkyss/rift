@@ -250,6 +250,7 @@ impl LayoutSystem for TraditionalLayoutSystem {
             stack_line,
             true,
             None,
+            None,
         )
     }
 
