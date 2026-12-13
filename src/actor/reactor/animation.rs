@@ -293,13 +293,22 @@ impl PresentedWindow {
         let (frame, set_size, source, force) = match sample {
             Sample::Transition { progress, eased, set_size } => {
                 let mut frame = interpolate_frame(self.from, self.to, eased);
-                frame.size = if progress >= 0.5 {
-                    self.to.size
-                } else {
-                    self.from.size
-                };
-                let frame = contain_transition_frame(self.from, self.to, frame);
-                (frame, set_size, FrameSource::Ordinary, set_size)
+                // Rotating a split grows one axis while shrinking the other. Ease both
+                // with the origin so neither edge jumps at the midpoint. Scrolling
+                // windows already negotiated their size in begin().
+                let dw = self.to.size.width - self.from.size.width;
+                let dh = self.to.size.height - self.from.size.height;
+                let rotate = dw * dh < 0.0 && !self.handle.constrains_scrolling();
+                if !rotate {
+                    frame.size = if progress >= 0.5 {
+                        self.to.size
+                    } else {
+                        self.from.size
+                    };
+                    frame = contain_transition_frame(self.from, self.to, frame);
+                }
+                let resize = set_size || !frame.size.same_as(self.frame.size);
+                (frame, resize, FrameSource::Ordinary, set_size)
             }
             Sample::Viewport {
                 presentation,
@@ -1679,7 +1688,7 @@ fn interpolate_frame(a: CGRect, b: CGRect, s: f64) -> CGRect {
     }
 }
 
-/// Size switches in one step while the origin eases, so a window growing
+/// When size switches in one step while the origin eases, a window growing
 /// toward a far edge (or shrinking away from one) can momentarily extend past
 /// both endpoints and off the screen. AX clamps that write and the following
 /// position-only frames jump back. Keeping each frame inside the union of the
@@ -1915,6 +1924,59 @@ mod tests {
         manager.tick_at(start + Duration::from_millis(100));
         let frame = transition_state(&manager).unwrap().animation.windows[0].frame;
         assert_eq!(frame.origin.x, from.origin.x + 25.0);
+    }
+
+    #[test]
+    fn split_rotation_publishes_intermediate_sizes_in_both_directions() {
+        let (tx, mut rx) = crate::actor::channel();
+        let handle = AppThreadHandle::new_for_test(tx);
+        let wid = WindowId::new(1, 1);
+        let column = rect(600., 40., 600., 800.);
+        let row = rect(0., 440., 1200., 400.);
+        let quarter = rect(450., 140., 750., 700.);
+        let middle = rect(300., 240., 900., 600.);
+        let three_quarters = rect(150., 340., 1050., 500.);
+        for (from, to, early, late) in [
+            (column, row, quarter, three_quarters),
+            (row, column, three_quarters, quarter),
+        ] {
+            let mut rotation = animation(&handle, wid, from, to);
+            rotation.duration = Duration::from_secs(1);
+            rotation.easing = AnimationEasing::Linear;
+            let mut manager = AnimationManager::new();
+            manager.handle_message(Message::Replace(rotation));
+            let start = transition_state(&manager).unwrap().started;
+            collect_requests(&mut rx);
+            for (ms, expected) in [(250, early), (500, middle), (750, late), (1000, to)] {
+                manager.tick_at(start + Duration::from_millis(ms));
+                assert_animation_frame(&collect_requests(&mut rx)[0], wid, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn reversing_a_split_rotation_resumes_from_the_eased_size() {
+        let (tx, mut rx) = crate::actor::channel();
+        let handle = AppThreadHandle::new_for_test(tx);
+        let wid = WindowId::new(1, 1);
+        let column = rect(0., 40., 600., 800.);
+        let row = rect(0., 40., 1200., 400.);
+        let rotate = |from, to| {
+            let mut rotation = animation(&handle, wid, from, to);
+            rotation.duration = Duration::from_secs(1);
+            rotation.easing = AnimationEasing::EaseInQuad;
+            Message::Replace(rotation)
+        };
+        let mut manager = AnimationManager::new();
+        manager.handle_message(rotate(column, row));
+        collect_requests(&mut rx);
+        let halfway = Duration::from_millis(500);
+        manager.tick_at(transition_state(&manager).unwrap().started + halfway);
+        assert_animation_frame(&collect_requests(&mut rx)[0], wid, rect(0., 40., 750., 700.));
+
+        manager.handle_message(rotate(row, column));
+        manager.tick_at(transition_state(&manager).unwrap().started + halfway);
+        assert_animation_frame(&collect_requests(&mut rx)[0], wid, rect(0., 40., 712.5, 725.));
     }
 
     #[test]
