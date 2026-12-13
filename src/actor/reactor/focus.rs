@@ -124,6 +124,7 @@ pub(super) struct FocusState {
     generation: u64,
     stacking: Option<Stacking>,
     pub(super) check_floating_order: bool,
+    previews_active: bool,
     warp: Option<FocusAuthority>,
     // Only issued operations can have late native effects. Keep a bounded
     // history while another intent is pending. Native events have no request ID.
@@ -243,34 +244,48 @@ impl Reactor {
         }
 
         if plan.raise_windows.iter().any(|batch| !batch.is_empty()) {
-            self.start_stacking(plan.raise_windows);
+            self.focus.stacking = Some(Stacking {
+                authority: FocusAuthority::new(generation, now + STACK_BUDGET),
+                batches: plan.raise_windows.into_iter(),
+                current: Vec::new(),
+            });
+            self.advance_stacking(generation, false);
         } else {
             self.dispatch_focus();
         }
     }
 
-    fn start_stacking(&mut self, batches: Vec<Vec<WindowId>>) {
-        let generation = self.focus.generation;
-        self.focus.stacking = Some(Stacking {
-            authority: FocusAuthority::new(generation, Instant::now() + STACK_BUDGET),
-            batches: batches.into_iter(),
-            current: Vec::new(),
-        });
-        self.advance_stacking(generation, false);
-    }
-
-    /// Check only at focus and layout boundaries. Let an in-flight activation
-    /// finish first, otherwise macOS can raise its tile over the overlays again.
-    pub(super) fn restore_floating_order(&mut self) {
-        if !self.focus.check_floating_order
-            || self.focus.pending().is_some()
-            || self.focus.stacking.is_some()
-        {
+    pub(super) fn refresh_floating_previews(&mut self, blocked: bool) {
+        use crate::actor::stack_line::Event;
+        let enabled = self.config.settings.layout.floating_previews;
+        let Some(tx) = &self.channels.stack_line_tx else { return };
+        if blocked || !enabled {
+            if self.focus.previews_active {
+                tx.send(Event::FloatingPreviews(Vec::new()));
+                self.focus.previews_active = false;
+            }
+            self.focus.check_floating_order = enabled;
+            return;
+        }
+        if !self.focus.check_floating_order {
             return;
         }
         self.focus.check_floating_order = false;
+        let scene = self.covered_floats();
+        // Reorder even an unchanged panel if the system has raised its tile.
+        if self.focus.previews_active || !scene.is_empty() {
+            self.focus.previews_active = !scene.is_empty();
+            tx.send(Event::FloatingPreviews(scene));
+        }
+    }
+
+    fn covered_floats(&self) -> Vec<crate::actor::stack_line::FloatingPreview> {
+        use objc2_core_foundation::CGRect;
+
+        use crate::actor::stack_line::FloatingPreview;
+        use crate::sys::window_server::{WindowServerId, space_window_list_for_connection};
         let engine = &self.layout_manager.layout_engine;
-        let mut batches: Vec<Vec<WindowId>> = Vec::new();
+        let mut scene = Vec::new();
         for &space in &self.active_spaces {
             if !engine.has_active_floats(space) {
                 continue;
@@ -297,43 +312,41 @@ impl Reactor {
             {
                 continue;
             }
-            let mut tiled = false;
-            let mut inverted = false;
-            let mut floats = Vec::new();
-            for id in crate::sys::window_server::space_window_list_for_connection(
-                &[space.get()],
-                0,
-                false,
-            ) {
-                let Some(wid) = self
-                    .windows
-                    .tracked_window_id(crate::sys::window_server::WindowServerId::new(id))
-                else {
+            // WindowServer lists front to back. Only tiles already encountered
+            // can obscure this float. Exclude parked and inactive windows even
+            // if macOS still publishes them while an animation is in flight.
+            let mut tiles: Vec<(u32, CGRect)> = Vec::new();
+            for id in space_window_list_for_connection(&[space.get()], 0, false) {
+                let Some(wid) = self.windows.tracked_window_id(WindowServerId::new(id)) else {
                     continue;
                 };
                 if !eligible(wid) {
                     continue;
                 }
+                let Some(frame) = self.windows.record(wid).and_then(|r| r.frame()) else {
+                    continue;
+                };
                 if engine.is_window_floating(wid) {
-                    inverted |= tiled;
-                    floats.push(wid);
+                    if tiles.iter().any(|(_, tile)| {
+                        tile.min().x < frame.max().x
+                            && tile.max().x > frame.min().x
+                            && tile.min().y < frame.max().y
+                            && tile.max().y > frame.min().y
+                    }) {
+                        scene.push(FloatingPreview {
+                            space,
+                            window: wid,
+                            server: id,
+                            anchor: tiles[0].0,
+                            frame,
+                        });
+                    }
                 } else if system.contains_window(layout, wid) {
-                    tiled = true;
+                    tiles.push((id, frame));
                 }
             }
-            if !inverted {
-                continue;
-            }
-            // AXRaise does not set AXMain. Preserve relative order by lifting
-            // overlays back-to-front, serializing adjacent runs by application.
-            for run in floats.chunk_by(|a, b| a.pid == b.pid).rev() {
-                batches.push(run.iter().rev().copied().collect());
-            }
         }
-        if !batches.is_empty() {
-            self.focus.generation += 1;
-            self.start_stacking(batches);
-        }
+        scene
     }
 
     pub(super) fn advance_stacking(&mut self, generation: u64, expired: bool) {

@@ -1368,6 +1368,13 @@ impl Reactor {
                 | Event::ApplicationGloballyActivated(_)
                 | Event::ApplicationMainWindowChanged(..)
                 | Event::WindowServerUnhidden(_)
+                | Event::WindowServerHidden(_)
+                | Event::WindowDestroyed(_)
+                | Event::WindowMinimized(_)
+                | Event::WindowDeminiaturized(_)
+                | Event::ApplicationTerminated(_)
+                | Event::SpaceStateChanged(_)
+                | Event::ConfigUpdated(_)
                 | Event::MouseUp(_)
                 | Event::MissionControlNativeExited
         );
@@ -3046,8 +3053,8 @@ impl Reactor {
                 warp_authority = self.focus.warp_authority();
             }
         }
-        if !blocked && !dragging {
-            self.restore_floating_order();
+        if blocked || !dragging {
+            self.refresh_floating_previews(blocked);
         }
         if let Some(point) = changes.mouse_warp {
             self.queue_warp(point, warp_authority.clone());

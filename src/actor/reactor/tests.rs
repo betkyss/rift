@@ -15782,7 +15782,7 @@ fn fullscreen_parks_only_tiled_peers_and_restores_the_split() {
 }
 
 #[test]
-fn floating_order_corrects_only_inversions_without_taking_keyboard_focus() {
+fn floating_previews_only_cover_obscured_windows_without_taking_keyboard_focus() {
     let (mut apps, mut reactor) = test_context();
     let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1200., 800.));
     let space = SpaceId::new(1);
@@ -15794,20 +15794,40 @@ fn floating_order_corrects_only_inversions_without_taking_keyboard_focus() {
     reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
     apps.simulate_until_quiet(&mut reactor);
     let [back, front] = [tile, overlay].map(|id| reactor.test_window_server_id(id).as_u32());
+    let (tx, mut rx) = actor::channel();
+    reactor.channels.stack_line_tx = Some(tx);
+    let mut scene = || {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|(_, event)| match event {
+                stack_line::Event::FloatingPreviews(scene) => Some(scene),
+                _ => None,
+            })
+            .last()
+    };
     apps.requests();
     window_server::set_space_window_list_for_connection_override(Some(vec![back, front]));
     reactor.handle_event(Event::WindowServerFocusChanged(tile, space, None));
-    let requests = apps.requests();
-    window_server::set_space_window_list_for_connection_override(Some(vec![front, back]));
-    if let [Request::Stack(_, authority)] = requests.as_slice() {
-        reactor.handle_event(Event::StackFinished(authority.generation));
-    }
+    assert_eq!(scene(), None, "off by default");
+    reactor.config.settings.layout.floating_previews = true;
     reactor.handle_event(Event::WindowServerFocusChanged(tile, space, None));
+    let frame = reactor.windows.record(overlay).unwrap().frame().unwrap();
+    let expected = vec![stack_line::FloatingPreview {
+        space,
+        window: overlay,
+        server: front,
+        anchor: back,
+        frame,
+    }];
+    assert_eq!(scene().as_ref(), Some(&expected));
+    window_server::set_space_window_list_for_connection_override(Some(vec![front, back]));
+    reactor.handle_event(Event::WindowServerFocusChanged(tile, space, None));
+    assert_eq!(scene(), Some(vec![]));
+    window_server::set_space_window_list_for_connection_override(Some(vec![back, front]));
+    reactor.handle_event(Event::WindowServerFocusChanged(tile, space, None));
+    assert_eq!(scene(), Some(expected));
+    reactor.handle_event(Event::MissionControlNativeEntered);
+    assert_eq!(scene(), Some(vec![]));
     window_server::set_space_window_list_for_connection_override(None);
-    assert!(
-        matches!(requests.as_slice(),[Request::Stack(ids,_)] if ids==&[overlay]),
-        "{requests:?}"
-    );
     assert!(apps.requests().is_empty());
     assert_eq!(reactor.layout_manager.layout_engine.focused_window(), Some(tile));
 }
@@ -15835,4 +15855,43 @@ fn closing_fullscreen_or_selecting_a_parked_tile_reveals_its_peers() {
         assert_eq!(apps.windows[&peer].frame, if close { screen } else { split });
         assert!(!reactor.layout_manager.parking_occluders.contains(space, peer));
     }
+}
+
+#[test]
+fn floating_previews_stop_on_workspace_change_and_ignore_nonoverlapping_tiles() {
+    let (mut apps, mut reactor) = test_context_with_workspace_count(2);
+    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1200., 800.));
+    let space = SpaceId::new(1);
+    apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(2));
+    apps.make_app_and_settle(&mut reactor, 2, make_windows(1));
+    let left = WindowId::new(1, 1);
+    let right = WindowId::new(1, 2);
+    let overlay = WindowId::new(2, 1);
+    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, overlay));
+    reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
+    apps.simulate_until_quiet(&mut reactor);
+    let [a, b, f] = [left, right, overlay].map(|id| reactor.test_window_server_id(id).as_u32());
+    let (tx, mut rx) = actor::channel();
+    reactor.channels.stack_line_tx = Some(tx);
+    let mut scene = || {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|(_, event)| match event {
+                stack_line::Event::FloatingPreviews(scene) => Some(scene),
+                _ => None,
+            })
+            .last()
+    };
+    reactor.config.settings.layout.floating_previews = true;
+    let frame = reactor.windows.record(left).unwrap().frame().unwrap();
+    reactor.windows.window_mut(overlay).unwrap().frame_monotonic = frame;
+    window_server::set_space_window_list_for_connection_override(Some(vec![b, f, a]));
+    reactor.handle_event(Event::WindowServerFocusChanged(right, space, None));
+    assert_eq!(scene(), None);
+    window_server::set_space_window_list_for_connection_override(Some(vec![a, b, f]));
+    reactor.handle_event(Event::WindowServerFocusChanged(left, space, None));
+    assert_eq!(scene().unwrap()[0].window, overlay);
+    reactor.handle_test_layout_command(LayoutCommand::SwitchToWorkspace(1));
+    apps.simulate_until_quiet(&mut reactor);
+    assert_eq!(scene(), Some(Vec::new()));
+    window_server::set_space_window_list_for_connection_override(None);
 }

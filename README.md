@@ -58,9 +58,19 @@ Get up and running via the docs:
 The `toggle_fullscreen` and `toggle_fullscreen_within_gaps` commands slide
 the other tiles out of view on the same display. Toggle again to restore
 the split. Closing the expanded window also reveals its neighbors.
-Rift keeps managed floating windows above the tiles on their own active
-workspace, including during fullscreen. It checks stacking order on focus
-and layout changes without polling or making a floating app active.
+
+Set `floating_previews = true` under `[settings.layout]` to keep covered
+floating windows visible over tiles, including during Rift fullscreen.
+Grant Screen Recording to Rift with `rift --request-screen-recording`
+and restart Rift if macOS asks. This option is off by default.
+
+When a tile covers a managed floating window on the active workspace,
+Rift shows a live preview of that window at up to 30 fps. Keyboard focus
+stays in the tile. The first click on the preview brings up the original
+window. Click again to use a control in it. The preview closes when
+the original is back in front or you leave the workspace. Rift does not
+write frames to disk. Windows that macOS prevents from being captured
+keep their normal system stacking order.
 
 ## restarting rift
 

@@ -1,6 +1,8 @@
+mod floating;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+pub use floating::FloatingPreview;
 use objc2::MainThreadMarker;
 use objc2_core_foundation::CGRect;
 use tracing::instrument;
@@ -60,6 +62,8 @@ struct NativeGroup {
 
 #[derive(Debug)]
 pub enum Event {
+    FloatingPreviews(Vec<FloatingPreview>),
+    PumpFloatingPreviews,
     OverviewBounds(Vec<CGRect>),
     TabAction(GroupId, u64, WindowId, cgs::tabs::TabBarAction),
     /// A tab was dragged onto `target`'s slot. The bar already shows the new order.
@@ -90,6 +94,7 @@ pub struct StackLine {
     reactor_tx: reactor::Sender,
     coordinate_converter: CoordinateConverter,
     overview_bounds: Vec<CGRect>,
+    floating: floating::Previews,
 }
 
 pub type Sender = actor::Sender<Event>;
@@ -117,6 +122,7 @@ impl StackLine {
             reactor_tx,
             coordinate_converter,
             overview_bounds: Vec::new(),
+            floating: floating::Previews::default(),
         }
     }
 
@@ -162,13 +168,37 @@ impl StackLine {
 
     #[instrument(name = "stack_line::handle_event", skip_all)]
     fn handle_event(&mut self, event: Event) {
+        // Floating previews share this main-thread actor and its screen conversion,
+        // but do not require stack tabs to be enabled.
         if !self.is_enabled()
-            && !matches!(event, Event::ConfigUpdated(_) | Event::SpaceStateUpdated(..))
+            && !matches!(
+                event,
+                Event::ConfigUpdated(_)
+                    | Event::SpaceStateUpdated(..)
+                    | Event::OverviewBounds(_)
+                    | Event::FloatingPreviews(_)
+                    | Event::PumpFloatingPreviews
+            )
         {
             return;
         }
         match event {
+            Event::FloatingPreviews(scene) => {
+                if self.overview_bounds.is_empty() {
+                    self.floating.update(
+                        scene,
+                        self.mtm,
+                        &self.coordinate_converter,
+                        &self.tx,
+                        &self.reactor_tx,
+                    );
+                }
+            }
+            Event::PumpFloatingPreviews => self.floating.pump(),
             Event::OverviewBounds(bounds) => {
+                if !bounds.is_empty() {
+                    self.floating.clear();
+                }
                 if self.overview_bounds == bounds {
                     return;
                 }
@@ -217,6 +247,7 @@ impl StackLine {
             }
             Event::SpaceStateUpdated(converter, space_state) => {
                 if space_state.authoritative {
+                    self.floating.retain_spaces(&space_state);
                     self.native_groups.retain(|_, group| {
                         space_state.active_spaces.contains(&group.info.space_id)
                             && !space_state.fullscreen_spaces.contains(&group.info.space_id)

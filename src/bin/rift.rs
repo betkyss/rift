@@ -55,6 +55,10 @@ struct Cli {
     #[arg(long)]
     no_animate: bool,
 
+    /// Request Screen Recording for live window previews and exit.
+    #[arg(long)]
+    request_screen_recording: bool,
+
     /// Check whether the saved layout snapshot can be loaded.
     #[arg(long)]
     validate: bool,
@@ -159,6 +163,17 @@ fn main() {
     }
 
     unsafe { SLSWindowManagementBridgeSetDelegate(std::ptr::null_mut()) };
+
+    if opt.request_screen_recording {
+        use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
+        if CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() {
+            println!("Screen Recording access granted");
+        } else {
+            eprintln!("Allow Screen Recording for rift in System Settings and restart rift");
+            process::exit(1);
+        }
+        return;
+    }
 
     ensure_accessibility_permission();
     init_window_sub_level_server_port();

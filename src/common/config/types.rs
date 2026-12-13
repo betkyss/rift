@@ -1406,6 +1406,10 @@ pub struct LayoutSettings {
     #[serde(default)]
     #[setting(label = "Default layout", choices)]
     pub mode: LayoutMode,
+    /// Mirror covered floating windows over tiles. Requires Screen Recording.
+    #[serde(default)]
+    #[setting(ignore)]
+    pub floating_previews: bool,
     /// Exit fullscreen on the selected window when moving focus directionally.
     #[serde(default)]
     #[setting(ignore)]
