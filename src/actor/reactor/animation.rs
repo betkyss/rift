@@ -235,7 +235,7 @@ struct PresentedWindow {
     frame: CGRect,
     move_from: CGPoint,
     txid: TransactionId,
-    fullscreen_toggle: bool,
+    animate_size: bool,
     fixed: bool,
     leased: bool,
     announced: bool,
@@ -294,11 +294,11 @@ impl PresentedWindow {
         let (frame, set_size, source, force) = match sample {
             Sample::Transition { progress, eased, set_size } => {
                 let mut frame = interpolate_frame(self.from, self.to, eased);
-                // A split rotation grows one axis and shrinks the other. A fullscreen
-                // toggle may change just one axis, even when reversed mid-animation.
+                // Split rotations change both axes. Opening, closing and
+                // fullscreen transitions can change just one.
                 let dw = self.to.size.width - self.from.size.width;
                 let dh = self.to.size.height - self.from.size.height;
-                let ease_size = self.fullscreen_toggle || dw * dh < 0.0;
+                let ease_size = self.animate_size || dw * dh < 0.0;
                 // Scrolling windows already negotiated their size in begin().
                 if !ease_size || self.handle.constrains_scrolling() {
                     frame.size = if progress >= 0.5 {
@@ -737,7 +737,7 @@ impl Reactor {
                     wsid: window.info.sys_id,
                     from: window.frame_monotonic,
                     to: base_frame,
-                    fullscreen_toggle: false,
+                    animate_size: false,
                     fixed,
                     announced: false,
                     leased: false,
@@ -1190,7 +1190,7 @@ impl AnimationManager {
             {
                 trace!(?wid, ?current_frame, ?target_frame, "Animating visible window");
                 let motion = anim.add_window(&handle, wid, current_frame, target_frame, txid);
-                motion.fullscreen_toggle = policy == Presentation::Fullscreen;
+                motion.animate_size = policy == Presentation::AnimatedResize;
             } else {
                 anim.mark_handled(wid);
                 trace!(
@@ -1614,7 +1614,7 @@ impl Animation {
             wsid: None,
             from: start,
             to: finish,
-            fullscreen_toggle: false,
+            animate_size: false,
             fixed: false,
             announced: false,
             frame: start,
@@ -1931,7 +1931,7 @@ mod tests {
         assert_eq!(frame.origin.x, from.origin.x + 25.0);
     }
 
-    fn animated_split() -> (super::super::testing::Apps, Reactor, AnimationReceiver) {
+    fn animated_layout(count: usize) -> (super::super::testing::Apps, Reactor, AnimationReceiver) {
         use super::super::testing::*;
 
         let (mut apps, mut reactor) = test_context();
@@ -1941,7 +1941,7 @@ mod tests {
             screen,
             SpaceId::new(1),
             1,
-            make_windows(2),
+            make_windows(count),
         );
         reactor.config.settings.animate = true;
         reactor.config.settings.animation_duration = 1.0;
@@ -1952,10 +1952,92 @@ mod tests {
     }
 
     #[test]
+    fn opening_and_closing_a_tile_eases_both_sizes_and_fills_the_screen() {
+        use super::super::Event;
+        use super::super::testing::*;
+
+        for separate_app in [false, true] {
+            let (mut apps, mut reactor, receiver) = animated_layout(1);
+            let screen = rect(0., 40., 1200., 800.);
+            let existing = WindowId::new(1, 1);
+            let fresh = if separate_app {
+                WindowId::new(2, 1)
+            } else {
+                WindowId::new(1, 2)
+            };
+            let mut manager = AnimationManager::new();
+            let mut info = make_window(2);
+            info.frame = rect(100., 100., 900., 650.);
+            if separate_app {
+                reactor.handle_events(apps.make_app(2, vec![info]));
+            } else {
+                reactor.handle_event(Event::WindowCreated(fresh, info, None, None));
+            }
+            for message in receiver.commands.try_iter() {
+                manager.handle_message(message);
+            }
+            let start = transition_state(&manager).expect("animated split on open").started;
+            manager.tick_at(start + Duration::from_millis(500));
+            apps.simulate_events();
+            assert_eq!(apps.windows[&existing].frame.size, CGSize::new(900., 800.));
+            assert_eq!(apps.windows[&fresh].frame.size, CGSize::new(750., 725.));
+            manager.tick_at(start + Duration::from_secs(1));
+            apps.simulate_until_quiet(&mut reactor);
+            assert_eq!(apps.windows[&existing].frame.size, CGSize::new(600., 800.));
+            assert_eq!(apps.windows[&fresh].frame.size, CGSize::new(600., 800.));
+
+            reactor.handle_event(if separate_app {
+                Event::ApplicationThreadTerminated(2)
+            } else {
+                Event::WindowDestroyed(fresh)
+            });
+            for message in receiver.commands.try_iter() {
+                manager.handle_message(message);
+            }
+            let start = transition_state(&manager).expect("animated expansion on close").started;
+            manager.tick_at(start + Duration::from_millis(500));
+            apps.simulate_events();
+            assert_eq!(apps.windows[&existing].frame.size, CGSize::new(900., 800.));
+            manager.tick_at(start + Duration::from_secs(1));
+            apps.simulate_until_quiet(&mut reactor);
+            assert_eq!(apps.windows[&existing].frame, screen);
+        }
+    }
+
+    #[test]
+    fn closing_a_tile_mid_open_resumes_from_the_visible_size() {
+        use super::super::Event;
+        use super::super::testing::*;
+
+        let (mut apps, mut reactor, receiver) = animated_layout(1);
+        let screen = rect(0., 40., 1200., 800.);
+        let existing = WindowId::new(1, 1);
+        let fresh = WindowId::new(1, 2);
+        let mut manager = AnimationManager::new();
+        for (event, width) in [
+            (Event::WindowCreated(fresh, make_window(2), None, None), 900.),
+            (Event::WindowDestroyed(fresh), 1050.),
+        ] {
+            reactor.handle_event(event);
+            for message in receiver.commands.try_iter() {
+                manager.handle_message(message);
+            }
+            let start = transition_state(&manager).unwrap().started;
+            manager.tick_at(start + Duration::from_millis(500));
+            apps.simulate_events();
+            assert_eq!(apps.windows[&existing].frame.size.width, width);
+        }
+        let start = transition_state(&manager).unwrap().started;
+        manager.tick_at(start + Duration::from_secs(1));
+        apps.simulate_until_quiet(&mut reactor);
+        assert_eq!(apps.windows[&existing].frame, screen);
+    }
+
+    #[test]
     fn fullscreen_toggle_animates_the_tile_size_on_entry_exit_and_reversal() {
         use crate::layout_engine::LayoutCommand;
 
-        let (mut apps, mut reactor, receiver) = animated_split();
+        let (mut apps, mut reactor, receiver) = animated_layout(2);
         let mut manager = AnimationManager::new();
 
         // Interrupt the third toggle at its midpoint and reverse from that size.
@@ -1987,7 +2069,7 @@ mod tests {
     fn unrelated_motion_keeps_an_in_flight_fullscreen_resize_smooth() {
         use crate::layout_engine::LayoutCommand;
 
-        let (mut apps, mut reactor, receiver) = animated_split();
+        let (mut apps, mut reactor, receiver) = animated_layout(2);
         let mut manager = AnimationManager::new();
         reactor.handle_test_layout_command(LayoutCommand::ToggleFullscreen);
         for message in receiver.commands.try_iter() {
@@ -2237,7 +2319,7 @@ mod tests {
                             wsid: None,
                             from: frame,
                             to: world,
-                            fullscreen_toggle: false,
+                            animate_size: false,
                             fixed,
                             announced: false,
                             leased: false,
@@ -2509,7 +2591,7 @@ mod tests {
                 wsid: Some(wsid),
                 from: rect(0.0, 0.0, 10.0, 10.0),
                 to: base_frame,
-                fullscreen_toggle: false,
+                animate_size: false,
                 fixed: false,
                 announced: false,
                 leased: false,
@@ -2620,7 +2702,7 @@ mod tests {
                 wsid: None,
                 from: dragged,
                 to: base_frame,
-                fullscreen_toggle: false,
+                animate_size: false,
                 fixed: false,
                 announced: false,
                 leased: false,

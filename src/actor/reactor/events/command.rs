@@ -167,7 +167,7 @@ impl Reactor {
         let policy = if is_workspace_switch && response.changed {
             Presentation::WorkspaceSwitch
         } else if is_fullscreen {
-            Presentation::Fullscreen
+            Presentation::AnimatedResize
         } else if is_resize
             && target.is_some_and(|space| {
                 self.layout_manager.layout_engine.active_layout_mode_at(space)
