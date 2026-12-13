@@ -15738,3 +15738,101 @@ fn resize_preserves_display_gaps_during_drag_and_on_release() {
         }
     }
 }
+
+#[test]
+fn fullscreen_parks_only_tiled_peers_and_restores_the_split() {
+    for command in [
+        LayoutCommand::ToggleFullscreen,
+        LayoutCommand::ToggleFullscreenWithinGaps,
+    ] {
+        let (mut apps, mut reactor) = test_context();
+        let screen = CGRect::new(CGPoint::new(0., 31.), CGSize::new(2560., 1409.));
+        let space = SpaceId::new(1);
+        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(3));
+        apps.make_app_and_settle(&mut reactor, 2, make_windows(1));
+        let overlay = WindowId::new(2, 1);
+        reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, overlay));
+        reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
+        apps.simulate_until_quiet(&mut reactor);
+        let ids = [
+            WindowId::new(1, 1),
+            WindowId::new(1, 2),
+            WindowId::new(1, 3),
+            overlay,
+        ];
+        let before = ids.map(|id| apps.windows[&id].frame);
+        let workspace = reactor.windows.workspace_for_window(ids[1]);
+        reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, ids[1]));
+        reactor.handle_test_layout_command(command.clone());
+        apps.simulate_until_quiet(&mut reactor);
+        for id in [ids[0], ids[2]] {
+            let frame = apps.windows[&id].frame;
+            assert!(
+                crate::model::HiddenWindowPlacement::is_hidden(screen, frame, &[screen]),
+                "peer still visible: {frame:?}"
+            );
+            assert_eq!(reactor.windows.workspace_for_window(id), workspace);
+        }
+        assert_eq!(apps.windows[&overlay].frame, before[3]);
+        assert!(apps.windows[&ids[1]].frame.size.width > before[1].size.width);
+        reactor.handle_test_layout_command(command);
+        apps.simulate_until_quiet(&mut reactor);
+        assert_eq!(ids.map(|id| apps.windows[&id].frame), before);
+    }
+}
+
+#[test]
+fn floating_order_corrects_only_inversions_without_taking_keyboard_focus() {
+    let (mut apps, mut reactor) = test_context();
+    let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1200., 800.));
+    let space = SpaceId::new(1);
+    apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(1));
+    apps.make_app_and_settle(&mut reactor, 2, make_windows(1));
+    let tile = WindowId::new(1, 1);
+    let overlay = WindowId::new(2, 1);
+    reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, overlay));
+    reactor.handle_test_layout_command(LayoutCommand::ToggleWindowFloating);
+    apps.simulate_until_quiet(&mut reactor);
+    let [back, front] = [tile, overlay].map(|id| reactor.test_window_server_id(id).as_u32());
+    apps.requests();
+    window_server::set_space_window_list_for_connection_override(Some(vec![back, front]));
+    reactor.handle_event(Event::WindowServerFocusChanged(tile, space, None));
+    let requests = apps.requests();
+    window_server::set_space_window_list_for_connection_override(Some(vec![front, back]));
+    if let [Request::Stack(_, authority)] = requests.as_slice() {
+        reactor.handle_event(Event::StackFinished(authority.generation));
+    }
+    reactor.handle_event(Event::WindowServerFocusChanged(tile, space, None));
+    window_server::set_space_window_list_for_connection_override(None);
+    assert!(
+        matches!(requests.as_slice(),[Request::Stack(ids,_)] if ids==&[overlay]),
+        "{requests:?}"
+    );
+    assert!(apps.requests().is_empty());
+    assert_eq!(reactor.layout_manager.layout_engine.focused_window(), Some(tile));
+}
+
+#[test]
+fn closing_fullscreen_or_selecting_a_parked_tile_reveals_its_peers() {
+    for close in [true, false] {
+        let (mut apps, mut reactor) = test_context();
+        let screen = CGRect::new(CGPoint::ZERO, CGSize::new(1200., 800.));
+        let space = SpaceId::new(1);
+        apps.make_app_and_settle_on_screen(&mut reactor, screen, space, 1, make_windows(2));
+        let tile = WindowId::new(1, 1);
+        let peer = WindowId::new(1, 2);
+        let split = apps.windows[&peer].frame;
+        reactor.handle_test_layout_event(LayoutEvent::WindowFocused(space, tile));
+        reactor.handle_test_layout_command(LayoutCommand::ToggleFullscreen);
+        apps.simulate_until_quiet(&mut reactor);
+        assert!(reactor.layout_manager.parking_occluders.contains(space, peer));
+        if close {
+            reactor.handle_event(Event::WindowDestroyed(tile));
+        } else {
+            reactor.handle_test_layout_command(LayoutCommand::NextWindow);
+        }
+        apps.simulate_until_quiet(&mut reactor);
+        assert_eq!(apps.windows[&peer].frame, if close { screen } else { split });
+        assert!(!reactor.layout_manager.parking_occluders.contains(space, peer));
+    }
+}

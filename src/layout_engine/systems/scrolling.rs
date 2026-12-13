@@ -1997,6 +1997,15 @@ impl LayoutSystem for ScrollingLayoutSystem {
 
     fn windows(&self, layout: LayoutId, query: WindowQuery) -> Vec<WindowId> {
         match query {
+            WindowQuery::Fullscreen => self.layouts[layout]
+                .arrangement
+                .windows()
+                .find(|wid| {
+                    self.window_participates(*wid)
+                        && self.layouts[layout].arrangement.fullscreen.contains_key(wid)
+                })
+                .into_iter()
+                .collect(),
             WindowQuery::All | WindowQuery::Visible => self
                 .layouts
                 .get(layout)

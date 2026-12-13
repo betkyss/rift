@@ -471,6 +471,22 @@ impl LayoutSystem for StackLayoutSystem {
 
     fn windows(&self, layout: LayoutId, query: WindowQuery) -> Vec<WindowId> {
         match query {
+            WindowQuery::Fullscreen => {
+                let stack = &self.layouts[layout];
+                if stack.fullscreen || stack.within_gaps {
+                    self.visible_windows_in_layout(layout)
+                } else {
+                    stack
+                        .members
+                        .iter()
+                        .find(|m| {
+                            (m.fullscreen || m.within_gaps) && self.window_participates(m.window)
+                        })
+                        .map(|m| m.window)
+                        .into_iter()
+                        .collect()
+                }
+            }
             WindowQuery::All => self.all_windows_in_layout(layout),
             WindowQuery::Visible | WindowQuery::Selection => self.visible_windows_in_layout(layout),
             WindowQuery::Stack(window) => {

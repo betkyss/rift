@@ -351,11 +351,10 @@ impl Reactor {
                     },
                 );
                 let engine = &layout.layout_engine;
-                let bounds = (engine.active_layout_mode_at(space) == LayoutMode::Scrolling)
-                    .then(|| {
-                        ScrollingDisplayBounds::for_screen(frame, screens.iter().map(|s| s.frame))
-                    })
-                    .flatten();
+                let bounds = (engine.active_layout_mode_at(space) == LayoutMode::Scrolling
+                    && !engine.has_active_fullscreen(&self.windows, space))
+                .then(|| ScrollingDisplayBounds::for_screen(frame, screens.iter().map(|s| s.frame)))
+                .flatten();
                 if let Some(bounds) = bounds
                     && let Some(workspace) = engine.workspaces().active_workspace(space)
                 {

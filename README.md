@@ -53,6 +53,15 @@ Get up and running via the docs:
 [<kbd><br>quick start<br></kbd>][quick_start]
 <br>
 
+## fullscreen and floating windows
+
+The `toggle_fullscreen` and `toggle_fullscreen_within_gaps` commands slide
+the other tiles out of view on the same display. Toggle again to restore
+the split. Closing the expanded window also reveals its neighbors.
+Rift keeps managed floating windows above the tiles on their own active
+workspace, including during fullscreen. It checks stacking order on focus
+and layout changes without polling or making a floating app active.
+
 ## restarting rift
 
 Quit Rift from the menu bar or run `rift-cli execute save-and-exit` to save the layout.

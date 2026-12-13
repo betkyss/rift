@@ -920,6 +920,13 @@ impl GroupLayouts {
 
     pub(super) fn windows(&self, layout: LayoutId, query: WindowQuery) -> Vec<WindowId> {
         match query {
+            WindowQuery::Fullscreen => self
+                .root(layout)
+                .traverse_preorder(self.map())
+                .filter(|&node| self.map().is_effectively_fullscreen(node))
+                .map(|node| self.visible_windows_under_internal(node))
+                .find(|windows| !windows.is_empty())
+                .unwrap_or_default(),
             WindowQuery::All => self.windows_with_nodes(layout).map(|(_, window)| window).collect(),
             WindowQuery::Visible => {
                 let root = self.root(layout);

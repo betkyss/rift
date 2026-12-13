@@ -148,6 +148,12 @@ impl ParkingOccluders {
         self.refresh_backgrounds(store);
     }
 
+    pub(super) fn contains(&self, space: SpaceId, window: WindowId) -> bool {
+        self.displays
+            .iter()
+            .any(|((_, s), display)| *s == space && display.windows.contains_key(&window))
+    }
+
     pub(super) fn observe(
         &mut self,
         screen: &ScreenInfo,

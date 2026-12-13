@@ -1362,6 +1362,15 @@ impl Reactor {
         let transient_count = self.transient_focus.windows.len();
         self.observe_transient_lifecycle(&event);
         let may_make_ready = matches!(&event, Event::SpaceStateChanged(_));
+        self.focus.check_floating_order |= matches!(
+            event,
+            Event::WindowServerFocusChanged(..)
+                | Event::ApplicationGloballyActivated(_)
+                | Event::ApplicationMainWindowChanged(..)
+                | Event::WindowServerUnhidden(_)
+                | Event::MouseUp(_)
+                | Event::MissionControlNativeExited
+        );
         let previously_focused_space = self.default_query_space();
         let previously_focused_window = self.main_window();
         let claim_suppressed_ffm =
@@ -2936,6 +2945,26 @@ impl Reactor {
 
         self.retire_presentations();
         self.resolve_fallback_focus(&mut changes);
+        // A direct focus request (including app switching) must never leave the
+        // keyboard in a tile that slid offscreen. A workspace switch separately
+        // handles the incoming workspace's parked windows.
+        if let Some(window) = changes
+            .focus
+            .as_ref()
+            .and_then(|plan| plan.focus_window.map(|f| f.0))
+            .or(focused_window)
+            && let Some(space) = self.layout_focus_space(window)
+            && !changes.for_space(space).workspace_changed
+            && self.layout_manager.parking_occluders.contains(space, window)
+            && self.layout_manager.layout_engine.reveal_fullscreen_peer(
+                &self.windows,
+                space,
+                window,
+                focused_window == Some(window),
+            )
+        {
+            changes.arrange(Some(space), Presentation::Animated).layout_changed = true;
+        }
         if changes.focus.is_none()
             && self.focus.pending().is_none()
             && let Some(space) = changes.desktop_focus
@@ -2997,6 +3026,8 @@ impl Reactor {
         {
             self.warp_mouse(center);
         }
+        self.focus.check_floating_order |=
+            focused_window.is_some() || changes.focus.is_some() || (arrange && !dragging);
         let mut warp_authority = None;
         let mut covered_focus = false;
         if let Some(focus) = changes.focus.take() {
@@ -3014,6 +3045,9 @@ impl Reactor {
             {
                 warp_authority = self.focus.warp_authority();
             }
+        }
+        if !blocked && !dragging {
+            self.restore_floating_order();
         }
         if let Some(point) = changes.mouse_warp {
             self.queue_warp(point, warp_authority.clone());
@@ -4547,7 +4581,8 @@ impl Reactor {
         let wid = self.windows.tracked_window_id(wsid)?;
         let assigned_space = self.assigned_space_for_window_id(wid)?;
         if !self.is_space_active(assigned_space)
-            || !self.window_in_non_active_workspace(assigned_space, wid)
+            || (!self.window_in_non_active_workspace(assigned_space, wid)
+                && !self.layout_manager.parking_occluders.contains(assigned_space, wid))
         {
             return None;
         }

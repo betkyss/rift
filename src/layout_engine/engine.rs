@@ -915,6 +915,10 @@ impl LayoutEngine {
         }
     }
 
+    pub(crate) fn has_active_floats(&self, space: SpaceId) -> bool {
+        self.floating.active_windows(space).next().is_some()
+    }
+
     fn active_floating_windows_in_workspace(
         &self,
         window_store: &WindowStore,
@@ -3105,8 +3109,10 @@ impl LayoutEngine {
                 self.floating_positions.store(active_workspace_id, wid, frame);
             }
 
+            let mut floating_fullscreen = false;
             for (wid, frame) in &mut positions {
                 if let Some(kind) = self.floating.fullscreen_kind(*wid) {
+                    floating_fullscreen |= !window_store.is_temporarily_unavailable(*wid);
                     *frame = match kind {
                         FloatingFullscreenKind::Full => screen,
                         FloatingFullscreenKind::WithinGaps => {
@@ -3120,6 +3126,37 @@ impl LayoutEngine {
                             )
                         }
                     };
+                }
+            }
+
+            // Fullscreen is a presentation of this workspace, not a transfer.
+            // Keep the split weights, tile membership and floating frames intact.
+            let fullscreen = self
+                .workspaces
+                .active_layout(space, active_workspace_id)
+                .map(|layout| {
+                    self.workspaces[active_workspace_id]
+                        .layout_system
+                        .windows(layout, WindowQuery::Fullscreen)
+                })
+                .unwrap_or_default();
+            if floating_fullscreen
+                || fullscreen.iter().any(|id| {
+                    positions.contains_key(id) && !window_store.is_temporarily_unavailable(*id)
+                })
+            {
+                for (&wid, frame) in &mut positions {
+                    if self.floating.is_floating(wid)
+                        || (!floating_fullscreen && fullscreen.contains(&wid))
+                        || window_store.is_temporarily_unavailable(wid)
+                    {
+                        continue;
+                    }
+                    let current = get_window_frame(wid).unwrap_or(*frame);
+                    let (target, location) =
+                        HiddenWindowPlacement::slide_out(parking, *frame, current, all_screens);
+                    parked(wid, location, target);
+                    *frame = target;
                 }
             }
         }
@@ -3196,6 +3233,58 @@ impl LayoutEngine {
         stack_line: crate::common::config::StackLineReserve,
     ) -> Vec<GroupContainerInfo> {
         self.collect_group_containers_for_space(space, screen, gaps, stack_line, true)
+    }
+
+    pub(crate) fn reveal_fullscreen_peer(
+        &mut self,
+        store: &WindowStore,
+        space: SpaceId,
+        target: WindowId,
+        activated: bool,
+    ) -> bool {
+        let Some((workspace, layout)) = self.workspaces.active_layout_for_space(space) else {
+            return false;
+        };
+        if self.floating.is_floating(target)
+            || store.workspace_for_window(target) != Some(workspace)
+        {
+            return false;
+        }
+        let mut changed = false;
+        // A direction command can select a tile behind a floating overlay
+        // without activating it. Respect exit_fullscreen_on_move_focus until
+        // the system actually delivers keyboard focus to the hidden tile.
+        if activated || self.layout_settings.exit_fullscreen_on_move_focus {
+            for window in self.active_floating_windows_in_workspace(store, space) {
+                if self.floating.fullscreen_kind(window).is_some() {
+                    self.floating.set_fullscreen(window, None);
+                    changed = true;
+                }
+            }
+        }
+        let system = &mut self.workspaces[workspace].layout_system;
+        let owners = system.windows(layout, WindowQuery::Fullscreen);
+        if !owners.contains(&target)
+            && let Some(&owner) = owners.first()
+        {
+            changed |= system.edit(layout, LayoutEdit::ExitFullscreen(owner)).changed();
+        }
+        if changed {
+            self.native_layouts.remove(&workspace);
+        }
+        changed
+    }
+
+    pub(crate) fn has_active_fullscreen(&self, store: &WindowStore, space: SpaceId) -> bool {
+        self.workspaces
+            .active_layout_for_space(space)
+            .is_some_and(|(workspace, layout)| {
+                self.workspaces[workspace].layout_system.has_any_fullscreen_node(layout)
+                    || self.floating.active_windows(space).any(|w| {
+                        self.floating.fullscreen_kind(w).is_some()
+                            && self.is_active_workspace_window(store, space, w)
+                    })
+            })
     }
 
     pub fn active_workspace_for_space_has_fullscreen(&mut self, space: SpaceId) -> bool {

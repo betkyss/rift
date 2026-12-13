@@ -13,6 +13,7 @@ use super::{Event, Reactor};
 use crate::actor::app::{Quiet, Request, WindowId};
 use crate::actor::window_notify;
 use crate::actor::wm_controller::WmEvent;
+use crate::layout_engine::LayoutSystem;
 use crate::sys::screen::SpaceId;
 
 const QUEUED: u8 = 0;
@@ -122,6 +123,7 @@ pub(super) struct FocusState {
     latest: Option<FocusIntent>,
     generation: u64,
     stacking: Option<Stacking>,
+    pub(super) check_floating_order: bool,
     warp: Option<FocusAuthority>,
     // Only issued operations can have late native effects. Keep a bounded
     // history while another intent is pending. Native events have no request ID.
@@ -241,14 +243,96 @@ impl Reactor {
         }
 
         if plan.raise_windows.iter().any(|batch| !batch.is_empty()) {
-            self.focus.stacking = Some(Stacking {
-                authority: FocusAuthority::new(generation, now + STACK_BUDGET),
-                batches: plan.raise_windows.into_iter(),
-                current: Vec::new(),
-            });
-            self.advance_stacking(generation, false);
+            self.start_stacking(plan.raise_windows);
         } else {
             self.dispatch_focus();
+        }
+    }
+
+    fn start_stacking(&mut self, batches: Vec<Vec<WindowId>>) {
+        let generation = self.focus.generation;
+        self.focus.stacking = Some(Stacking {
+            authority: FocusAuthority::new(generation, Instant::now() + STACK_BUDGET),
+            batches: batches.into_iter(),
+            current: Vec::new(),
+        });
+        self.advance_stacking(generation, false);
+    }
+
+    /// Check only at focus and layout boundaries. Let an in-flight activation
+    /// finish first, otherwise macOS can raise its tile over the overlays again.
+    pub(super) fn restore_floating_order(&mut self) {
+        if !self.focus.check_floating_order
+            || self.focus.pending().is_some()
+            || self.focus.stacking.is_some()
+        {
+            return;
+        }
+        self.focus.check_floating_order = false;
+        let engine = &self.layout_manager.layout_engine;
+        let mut batches: Vec<Vec<WindowId>> = Vec::new();
+        for &space in &self.active_spaces {
+            if !engine.has_active_floats(space) {
+                continue;
+            }
+            let Some((workspace, layout)) = engine.workspaces().active_layout_for_space(space)
+            else {
+                continue;
+            };
+            let system = &engine.workspaces()[workspace].layout_system;
+            let eligible = |wid| {
+                self.windows.workspace_for_window(wid) == Some(workspace)
+                    && self.windows.can_place_window(wid)
+                    && self.windows.is_admitted(wid)
+                    && !self.windows.is_temporarily_unavailable(wid)
+                    && !self.layout_manager.parking_occluders.contains(space, wid)
+            };
+            let windows = self.windows.workspace_windows(workspace);
+            if !windows.iter().any(|&id| engine.is_window_floating(id) && eligible(id))
+                || !windows.iter().any(|&id| {
+                    !engine.is_window_floating(id)
+                        && eligible(id)
+                        && system.contains_window(layout, id)
+                })
+            {
+                continue;
+            }
+            let mut tiled = false;
+            let mut inverted = false;
+            let mut floats = Vec::new();
+            for id in crate::sys::window_server::space_window_list_for_connection(
+                &[space.get()],
+                0,
+                false,
+            ) {
+                let Some(wid) = self
+                    .windows
+                    .tracked_window_id(crate::sys::window_server::WindowServerId::new(id))
+                else {
+                    continue;
+                };
+                if !eligible(wid) {
+                    continue;
+                }
+                if engine.is_window_floating(wid) {
+                    inverted |= tiled;
+                    floats.push(wid);
+                } else if system.contains_window(layout, wid) {
+                    tiled = true;
+                }
+            }
+            if !inverted {
+                continue;
+            }
+            // AXRaise does not set AXMain. Preserve relative order by lifting
+            // overlays back-to-front, serializing adjacent runs by application.
+            for run in floats.chunk_by(|a, b| a.pid == b.pid).rev() {
+                batches.push(run.iter().rev().copied().collect());
+            }
+        }
+        if !batches.is_empty() {
+            self.focus.generation += 1;
+            self.start_stacking(batches);
         }
     }
 

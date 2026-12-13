@@ -179,6 +179,34 @@ impl HiddenWindowPlacement {
             .expect("four parking candidates")
     }
 
+    /// Slide a fullscreen peer sideways, preserving its size. Use the usual
+    /// corner fallback if the nearest edge would expose it on another display.
+    pub(crate) fn slide_out(
+        screen: CGRect,
+        tile: CGRect,
+        current: CGRect,
+        screens: &[CGRect],
+    ) -> (CGRect, ParkingLocation) {
+        let corner = if tile.mid().x < screen.mid().x {
+            HideCorner::BottomLeft
+        } else {
+            HideCorner::BottomRight
+        };
+        let (mut frame, mut location) = Self::calculate(screen, current, corner, screens);
+        if current.size.height <= screen.size.height {
+            let mut side = frame;
+            side.origin.y =
+                tile.origin.y.clamp(screen.origin.y, screen.max().y - current.size.height);
+            if screens.iter().all(|other| {
+                other.contains_rect(screen) || Self::intersection_area(*other, side) == 0.
+            }) {
+                frame = side;
+                location.bottom = false;
+            }
+        }
+        (frame, location)
+    }
+
     pub(crate) fn calculate_resized(
         screen: CGRect,
         original: CGRect,
@@ -233,6 +261,24 @@ mod tests {
 
     fn rect(x: f64, y: f64, width: f64, height: f64) -> CGRect {
         CGRect::new(CGPoint::new(x, y), CGSize::new(width, height))
+    }
+
+    #[test]
+    fn fullscreen_peers_slide_away_from_a_neighboring_display() {
+        let screen = rect(0., 0., 1200., 900.);
+        let tile = rect(8., 8., 588., 884.);
+        let left = rect(-1440., 0., 1440., 900.);
+        let right = rect(1200., 0., 1440., 900.);
+        for (window, other) in [(tile, left), (rect(604., 8., 588., 884.), right)] {
+            let (hidden, _) =
+                HiddenWindowPlacement::slide_out(screen, window, window, &[screen, other]);
+            assert_eq!(hidden.origin.y, window.origin.y);
+            assert_eq!(hidden.size, window.size);
+            assert!(HiddenWindowPlacement::is_hidden(screen, hidden, &[
+                screen, other
+            ]));
+            assert_eq!(HiddenWindowPlacement::intersection_area(other, hidden), 0.);
+        }
     }
 
     #[test]

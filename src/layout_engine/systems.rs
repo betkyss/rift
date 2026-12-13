@@ -121,6 +121,8 @@ fn replace_participation(inactive: &mut HashSet<WindowId>, from: WindowId, to: W
 #[derive(Clone, Copy, Debug)]
 pub enum WindowQuery {
     All,
+    /// Participating windows in the fullscreen tile or container.
+    Fullscreen,
     Visible,
     Selection,
     Stack(WindowId),

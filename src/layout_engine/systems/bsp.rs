@@ -1503,6 +1503,18 @@ impl LayoutSystem for BspLayoutSystem {
 
     fn windows(&self, layout: LayoutId, query: WindowQuery) -> Vec<WindowId> {
         match query {
+            WindowQuery::Fullscreen => self
+                .preorder(self.layouts[layout].root)
+                .find_map(|node| match self.kind(node) {
+                    NodeKind::Leaf {
+                        fullscreen,
+                        fullscreen_within_gaps,
+                        ..
+                    } if *fullscreen || *fullscreen_within_gaps => self.participating_window(node),
+                    _ => None,
+                })
+                .into_iter()
+                .collect(),
             WindowQuery::All => self.all_windows_in_layout(layout),
             WindowQuery::Visible => self.visible_windows_in_layout(layout),
             WindowQuery::Selection => self

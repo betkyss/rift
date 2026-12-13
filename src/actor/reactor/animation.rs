@@ -683,6 +683,12 @@ impl Reactor {
         else {
             return None;
         };
+        // The normal transition owns both the expanded frame and the parked
+        // neighbors. A concurrent camera would put them back into its strip.
+        if self.layout_manager.layout_engine.has_active_fullscreen(&self.windows, space) {
+            self.stop_camera(space);
+            return None;
+        }
         let (mut presentation, frames) = system.presentation(layout)?;
         // Project the geometry before taking the presenter lock.
         let frames: Vec<_> = frames.collect();
@@ -2052,6 +2058,13 @@ mod tests {
         let (mut apps, mut reactor, receiver) = animated_layout(2);
         let mut manager = AnimationManager::new();
 
+        let owner = WindowId::new(1, 2);
+        let peer = WindowId::new(1, 1);
+        reactor.handle_test_layout_event(crate::layout_engine::LayoutEvent::WindowFocused(
+            SpaceId::new(1),
+            owner,
+        ));
+        let split = apps.windows[&peer].frame;
         // Interrupt the third toggle at its midpoint and reverse from that size.
         for (mid_width, finish) in [
             (900., Some(1200.)),
@@ -2065,14 +2078,26 @@ mod tests {
             }
             let active = transition_state(&manager).expect("animated fullscreen toggle");
             let start = active.started;
-            let wid = active.animation.windows[0].wid;
+            let wid = owner;
+            let slide = active
+                .animation
+                .windows
+                .iter()
+                .find(|w| w.wid == peer)
+                .expect("peer must slide on the same clock");
+            let midpoint = interpolate_frame(slide.from, slide.to, 0.5);
+            assert_ne!(midpoint, slide.to);
             manager.tick_at(start + Duration::from_millis(500));
             apps.simulate_events();
+            assert_eq!(apps.windows[&peer].frame, midpoint);
             assert_eq!(apps.windows[&wid].frame.size, CGSize::new(mid_width, 800.));
             if let Some(width) = finish {
                 manager.tick_at(start + Duration::from_secs(1));
                 apps.simulate_until_quiet(&mut reactor);
                 assert_eq!(apps.windows[&wid].frame.size, CGSize::new(width, 800.));
+                if width == 600. {
+                    assert_eq!(apps.windows[&peer].frame, split);
+                }
             }
         }
     }
@@ -2088,7 +2113,7 @@ mod tests {
             manager.handle_message(message);
         }
         let active = transition_state(&manager).unwrap();
-        let wid = active.animation.windows[0].wid;
+        let wid = active.animation.windows.iter().find(|w| w.to.size.width == 1200.).unwrap().wid;
         let start = active.started;
         manager.tick_at(start + Duration::from_millis(500));
         apps.simulate_events();
