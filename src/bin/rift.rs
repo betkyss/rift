@@ -59,9 +59,13 @@ struct Cli {
     #[arg(long)]
     validate: bool,
 
-    /// Restore the master layout file saved at shutdown.
+    /// Explicitly request startup restore, reporting a missing snapshot.
     #[arg(long)]
     restore: bool,
+
+    /// Ignore the saved layout for this launch.
+    #[arg(long, conflicts_with = "restore")]
+    fresh: bool,
 
     /// Record reactor events to the specified file path. Overwrites the file if
     /// exists.
@@ -213,8 +217,8 @@ Enable it in System Settings > Desktop & Dock (Mission Control) and restart Rift
 
     let (broadcast_tx, broadcast_rx) = rift_wm::actor::channel();
 
-    let mut layout = if opt.restore {
-        let path = restore_file();
+    let path = restore_file();
+    let mut layout = if opt.restore || (!opt.fresh && path.exists()) {
         match LayoutEngine::load_for_startup_restore(path.clone()) {
             Ok(layout) => layout,
             Err(error) => {
@@ -230,7 +234,10 @@ Enable it in System Settings > Desktop & Dock (Mission Control) and restart Rift
     };
     if let Err(error) = layout.finish_loading(&config.virtual_workspaces, &config.settings.layout) {
         eprintln!("Could not apply workspace settings to restored layout: {error}");
-        process::exit(1);
+        if opt.restore {
+            process::exit(1);
+        }
+        layout = LayoutEngine::new(&config.virtual_workspaces, &config.settings.layout);
     }
     let (input_tx, input_rx) = rift_wm::actor::channel();
     let (menu_tx, menu_rx) = rift_wm::actor::channel();

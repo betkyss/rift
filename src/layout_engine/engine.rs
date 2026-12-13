@@ -3601,23 +3601,37 @@ impl LayoutEngine {
         // A persistence match is an explicit restoration of the user's previous
         // workspace. App rules still control admission and other effects, but
         // their default placement must not relocate the window during restore.
-        if restored && let Some(decision) = &mut decision {
-            decision.workspace = None;
+        let startup_id = self.startup_window_id(window_store, window_id);
+        if restored {
+            if let Some(decision) = &mut decision {
+                decision.workspace = None;
+            }
+        } else if startup_id.is_some() && window_store.workspace_for_window(window_id).is_none() {
+            // Only windows already present when Rift launched get this fallback.
+            // Keep explicit placement rules, including display-specific ones.
+            decision
+                .get_or_insert_with(Default::default)
+                .workspace
+                .get_or_insert(WorkspaceSelector::Index(0));
         }
         if reapply_workspace_rule
             && decision.as_ref().is_some_and(|decision| decision.workspace.is_some())
         {
             self.forget_native_layout_for_window(window_store, window_id);
         }
-        self.workspaces
-            .apply_app_rule_decision(
-                window_store,
-                window_id,
-                workspace_context,
-                decision,
-                !reapply_workspace_rule,
-            )
-            .map(Some)
+        let result = self.workspaces.apply_app_rule_decision(
+            window_store,
+            window_id,
+            workspace_context,
+            decision,
+            !reapply_workspace_rule,
+        )?;
+        if matches!(result, AppRuleResult::Managed(_))
+            && let (Some(id), Some(owners)) = (startup_id, &mut self.persistence.startup_windows)
+        {
+            owners.remove(&id);
+        }
+        Ok(Some(result))
     }
 
     pub fn ensure_active_workspace_info(

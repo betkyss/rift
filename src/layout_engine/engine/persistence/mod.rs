@@ -125,6 +125,8 @@ struct SavedWindow {
 #[derive(Debug, Default)]
 pub(super) struct PersistenceState {
     pending: HashMap<WindowId, SavedWindow>,
+    /// WindowServer id -> owner at launch. Consumed on first successful admission.
+    pub(super) startup_windows: Option<HashMap<u32, pid_t>>,
     /// True until a startup restore has seen a complete display topology.
     awaiting_topology: bool,
     /// Application discoveries finished before that, in `discard_unmatched_candidates_for_app`'s
@@ -136,6 +138,14 @@ pub(super) struct PersistenceState {
 }
 
 impl LayoutEngine {
+    pub(crate) fn is_startup_restore(&self) -> bool { self.persistence.startup_windows.is_some() }
+
+    pub(crate) fn startup_window_id(&self, store: &WindowStore, window: WindowId) -> Option<u32> {
+        let owners = self.persistence.startup_windows.as_ref()?;
+        let id = store.window(window)?.info.sys_id?.as_u32();
+        (owners.get(&id) == Some(&window.pid)).then_some(id)
+    }
+
     pub(super) fn is_restoring(&self) -> bool {
         !self.persistence.pending.is_empty() && !self.persistence.awaiting_topology
     }

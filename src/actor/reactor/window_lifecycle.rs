@@ -19,6 +19,11 @@ impl Reactor {
         app_info: Option<&AppInfo>,
         reapply: bool,
     ) -> Option<AppRuleEffects> {
+        let startup = self
+            .layout_manager
+            .layout_engine
+            .startup_window_id(&self.windows, wid)
+            .is_some();
         match self.layout_manager.layout_engine.assign_window_with_app_info(
             &mut self.windows,
             wid,
@@ -30,7 +35,18 @@ impl Reactor {
             },
             reapply,
         ) {
-            Ok(Some(AppRuleResult::Managed(effects))) => Some(effects),
+            Ok(Some(AppRuleResult::Managed(effects))) => {
+                if startup {
+                    // Discovery arrives per application. Don't animate intermediate layouts.
+                    let destination =
+                        self.layout_manager.layout_engine.workspaces()[effects.workspace_id].space;
+                    changes.arrange(Some(destination), Presentation::Instant);
+                    if destination != context.space {
+                        changes.arrange(Some(context.space), Presentation::Instant);
+                    }
+                }
+                Some(effects)
+            }
             Ok(Some(AppRuleResult::Rejected(_))) => {
                 self.reconcile_window_membership(changes, wid, None);
                 None

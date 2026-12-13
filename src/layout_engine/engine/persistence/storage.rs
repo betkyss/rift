@@ -50,6 +50,10 @@ impl LayoutEngine {
         let schema_version = snapshot.schema_version;
         let mut engine = snapshot.into_engine();
         engine.await_topology();
+        let owners = crate::sys::window_server::window_owners();
+        if !owners.is_empty() {
+            engine.persistence.startup_windows = Some(owners);
+        }
         let unavailable_windows = engine.discard_unmatchable_startup_candidates(
             |window, id| {
                 crate::sys::window_server::get_window(

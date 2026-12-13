@@ -532,6 +532,22 @@ pub fn window_ordered_in(id: WindowServerId) -> Option<bool> {
 
 pub fn window_is_ordered_in(id: WindowServerId) -> bool { window_ordered_in(id).unwrap_or(false) }
 
+/// A single launch-time inventory, including parked and minimized windows.
+/// Matching by owner and id avoids using mutable window titles as identity.
+pub(crate) fn window_owners() -> crate::common::collections::HashMap<u32, pid_t> {
+    let list = get_windows_raw::<CFDictionary<CFString, CFType>>(
+        CGWindowListOption::OptionAll,
+        kCGNullWindowID,
+    );
+    list.iter()
+        .filter_map(|entry| {
+            let id = get_num(&entry, unsafe { objc2_core_graphics::kCGWindowNumber })?;
+            let owner = get_num(&entry, unsafe { objc2_core_graphics::kCGWindowOwnerPID })?;
+            Some((u32::try_from(id).ok()?, pid_t::try_from(owner).ok()?))
+        })
+        .collect()
+}
+
 /// WindowServer's front-to-back order, including parked windows.
 /// Used only when rebuilding a spatial inventory, never during camera motion.
 pub(crate) fn stacking_order() -> Vec<WindowServerId> {

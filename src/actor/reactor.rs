@@ -483,7 +483,7 @@ impl Reactor {
         window_notify: Option<(crate::actor::window_notify::Sender, WindowTxStore)>,
         one_space: bool,
     ) -> Reactor {
-        // FIXME: Remove apps that are no longer running from restored state.
+        let suppress_auto_workspace_switch_until_input = layout_engine.is_startup_restore();
         record.start(&config, &layout_engine);
         let (window_notify_tx, window_tx_store) = match window_notify {
             Some((tx, store)) => (Some(tx), store),
@@ -544,7 +544,7 @@ impl Reactor {
             },
             stale_cleanup_state: StaleCleanupState::Enabled,
             refocus_state: RefocusState::None,
-            suppress_auto_workspace_switch_until_input: false,
+            suppress_auto_workspace_switch_until_input,
             pending_space_change: None,
             spaces_tx: None,
             topology_guard: Default::default(),

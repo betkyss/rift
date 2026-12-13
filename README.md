@@ -53,6 +53,17 @@ Get up and running via the docs:
 [<kbd><br>quick start<br></kbd>][quick_start]
 <br>
 
+## restarting rift
+
+Quit Rift from the menu bar or run `rift-cli execute save-and-exit` to save the layout.
+A normal launch restores surviving windows to their previous workspaces, even if
+their titles changed. Windows opened while Rift was off start on workspace 1
+unless an explicit placement rule applies. Windows opened after launch follow
+the usual active workspace and app rules. A force quit may leave an older snapshot.
+
+Use `rift --fresh` to skip restoration for one launch. Existing `--restore` launch
+commands still work.
+
 ## community
 
 Join [#rift:matrix.org](https://matrix.to/#/#rift:matrix.org) for discussion, support, and development.

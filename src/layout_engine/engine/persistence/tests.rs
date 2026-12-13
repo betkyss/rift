@@ -594,3 +594,74 @@ fn scrolling_checkpoint_preserves_selection_and_viewport_through_readmission() {
         assert_eq!(frames(&mut engine), expected);
     }
 }
+
+#[test]
+fn startup_distinguishes_survivors_from_windows_opened_while_off_and_after_launch() {
+    let settings = VirtualWorkspaceSettings::default();
+    let space = SpaceId::new(900);
+    let displays = [(space, "display")];
+    let (mut engine, mut store) = fresh(&settings, &displays);
+    let saved = win(201, 1);
+    let fourth = ws(&engine, space, 3);
+    open(&mut engine, &mut store, fourth, saved);
+    let second = ws(&engine, space, 1);
+    engine.workspaces.set_active_workspace(space, second);
+    let checkpoint = engine.serialize_to_string(&store);
+    let (mut engine, mut store) = boot(&settings, &checkpoint);
+    engine.persistence.startup_windows =
+        Some([(10001, 201), (10002, 201), (10003, 303)].into_iter().collect());
+    resolve(&mut engine, &mut store, &displays, &[("display", &[space])]);
+    let first = ws(&engine, space, 0);
+    assert_eq!(engine.workspaces.active_workspace(space), Some(second));
+    for (window, title, expected) in [
+        (win(201, 2), "window 1", first),
+        (saved, "renamed while off", fourth),
+        (win(303, 3), "new app while off", first),
+        (win(404, 4), "opened after launch", second),
+    ] {
+        let mut state = live_state(window);
+        state.info.title = title.into();
+        let bundle = if window == saved {
+            None
+        } else {
+            state.info.bundle_id.clone()
+        };
+        store.insert_window(window, state);
+        engine
+            .assign_window_with_app_info(
+                &mut store,
+                window,
+                space,
+                crate::model::WindowRuleContext {
+                    app_bundle_id: bundle.as_deref(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        assert_eq!(store.workspace_for_window(window), Some(expected), "{title}");
+        // AX can deliver this application's two windows in separate batches.
+        engine.discard_unmatched_candidates_for_app(window.pid, bundle.as_deref(), &[space]);
+    }
+    assert_eq!(engine.workspaces.active_workspace(space), Some(second));
+    assert!(engine.persistence.startup_windows.as_ref().unwrap().is_empty());
+}
+
+#[test]
+fn startup_prunes_closed_windows_even_when_their_app_is_running() {
+    let settings = VirtualWorkspaceSettings::default();
+    let space = SpaceId::new(900);
+    let surviving = win(201, 1);
+    let closed = win(201, 2);
+    let checkpoint = session(&settings, &[(space, "display", &[surviving, closed])]);
+    let (mut engine, _) = boot(&settings, &checkpoint);
+    // The second id has already been reused by a different process.
+    engine.persistence.startup_windows = Some([(10001, 201), (10002, 303)].into_iter().collect());
+    let removed = engine.discard_unmatchable_startup_candidates(
+        |_, _| panic!("unexpected per-window query"),
+        |_| panic!("unexpected per-app query"),
+    );
+    assert_eq!(removed, 1);
+    assert!(engine.persistence.pending.contains_key(&surviving));
+    assert!(!engine.persistence.pending.contains_key(&closed));
+}

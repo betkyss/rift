@@ -38,7 +38,11 @@ impl LayoutEngine {
         let mut tied = false;
         for (&window, saved) in &self.persistence.pending {
             let fingerprint = &saved.fingerprint;
-            if !fingerprint.same_known_app(live)
+            if (self.is_startup_restore()
+                && matches!(scope, MatchScope::Space(_))
+                && fingerprint.window_server_id.is_some()
+                && live.window_server_id.is_some())
+                || !fingerprint.same_known_app(live)
                 || !fingerprint.same_title(live)
                 || !self.saved_window_in_scope(saved, scope)
             {
@@ -70,9 +74,24 @@ impl LayoutEngine {
     ) -> bool {
         let pending = &self.persistence.pending;
         let assigned = window_store.workspace_for_window(window);
-        let direct = pending
-            .get(&window)
-            .is_some_and(|saved| saved.fingerprint.same_process_window(live));
+        let direct = pending.get(&window).is_some_and(|saved| {
+            let fingerprint = &saved.fingerprint;
+            if self.is_startup_restore()
+                && matches!(scope, MatchScope::Space(_))
+                && fingerprint.window_server_id.is_some()
+                && live.window_server_id.is_some()
+            {
+                // Same process and server window, even while AX hasn't supplied a title.
+                fingerprint.window_server_id == live.window_server_id
+                    && fingerprint
+                        .app_id
+                        .as_ref()
+                        .zip(live.app_id.as_ref())
+                        .is_none_or(|(a, b)| a == b)
+            } else {
+                fingerprint.same_process_window(live)
+            }
+        });
         let exact = direct.then_some(window).or_else(|| {
             pending
                 .iter()
@@ -180,6 +199,15 @@ impl LayoutEngine {
             .pending
             .iter()
             .filter(|(window, saved)| {
+                // Initial AX inventories can be partial. A minimized or slow window
+                // known to WindowServer may arrive in a later discovery for this app.
+                if let (Some(owners), Some(id)) = (
+                    &self.persistence.startup_windows,
+                    saved.fingerprint.window_server_id,
+                ) && owners.get(&id) == Some(&window.pid)
+                {
+                    return false;
+                }
                 (window.pid == pid
                     || app_id.is_some_and(|id| saved.fingerprint.app_id.as_deref() == Some(id)))
                     && discovered_spaces.contains(&self.workspaces[saved.workspace].space)
@@ -212,10 +240,8 @@ impl LayoutEngine {
         }
     }
 
-    /// A stale WindowServer id is not enough to reject a candidate: the same application may have
-    /// restarted and can still supply a fuzzy match. Only candidates with neither a running
-    /// application nor an exact live window are removed, so the per-window query runs only for a
-    /// window whose application is not running.
+    /// The launch inventory identifies exact survivors. With an older snapshot or
+    /// an unavailable inventory, retain the legacy application-based fallback.
     pub(super) fn discard_unmatchable_startup_candidates(
         &mut self,
         mut window_server_identity_exists: impl FnMut(WindowId, u32) -> bool,
@@ -227,6 +253,12 @@ impl LayoutEngine {
             .pending
             .iter()
             .filter(|(window, saved)| {
+                if let (Some(owners), Some(id)) = (
+                    &self.persistence.startup_windows,
+                    saved.fingerprint.window_server_id,
+                ) {
+                    return owners.get(&id) != Some(&window.pid);
+                }
                 let application_exists =
                     saved.fingerprint.app_id.as_deref().is_some_and(|app_id| {
                         *running
