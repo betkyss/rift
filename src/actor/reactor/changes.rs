@@ -10,10 +10,15 @@ use crate::sys::screen::SpaceId;
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Presentation {
     Animated,
+    Fullscreen,
     Resize,
     WorkspaceSwitch,
     Instant,
     Force,
+}
+
+impl Presentation {
+    pub(super) fn is_animated(self) -> bool { matches!(self, Self::Animated | Self::Fullscreen) }
 }
 
 #[derive(Clone, Copy, Default)]

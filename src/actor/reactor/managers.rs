@@ -288,7 +288,7 @@ impl Reactor {
                 continue;
             }
             if self.workspace_switch_manager.active_workspace_switch == Some(space)
-                && matches!(presentation, Presentation::Animated | Presentation::Resize)
+                && (presentation.is_animated() || presentation == Presentation::Resize)
             {
                 presentation = Presentation::Instant;
             }
@@ -310,8 +310,8 @@ impl Reactor {
             };
             let mut parked = Vec::new();
             if has_windows {
-                let finish_scrolling = presentation != Presentation::Animated
-                    || !AnimationManager::should_animate(self, space);
+                let finish_scrolling =
+                    !presentation.is_animated() || !AnimationManager::should_animate(self, space);
                 let layout = &mut self.layout_manager;
                 let windows = &self.windows;
                 let display_uuid = screen.display_uuid_opt();
